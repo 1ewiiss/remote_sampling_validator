@@ -12,47 +12,50 @@ class QTabWidget;
 class QTreeWidget;
 
 namespace Ui {
-	class RemoteSamplingValidatorClass;
+class RemoteSamplingValidatorClass;
 }
 QT_END_NAMESPACE
 
 class RemoteSamplingValidator : public QMainWindow {
-	Q_OBJECT
+    Q_OBJECT
 
 public:
-	explicit RemoteSamplingValidator(QWidget* parent = nullptr);
-	~RemoteSamplingValidator() override;
+    explicit RemoteSamplingValidator(QWidget* parent = nullptr);
+    ~RemoteSamplingValidator() override;
 
 private:
-	void CreateActions();
-	void CreateCentralArea();
-	void CreateDockWidgets();
-	void CreateMenus();
-	void CreateToolBar();
-	void InitializeStatusBar();
+    void AppendLog(const QString& message);
+    void CheckCoreEnvironment();
+    void CreateActions();
+    void CreateCentralArea();
+    void CreateDockWidgets();
+    void CreateMenus();
+    void CreateToolBar();
+    void InitializeStatusBar();
+    void ShowAboutDialog();
 
-	Ui::RemoteSamplingValidatorClass* ui_ = nullptr;
+    Ui::RemoteSamplingValidatorClass* ui_ = nullptr;
 
-	// 菜单及工具栏动作。
-	QAction* new_task_action_ = nullptr;
-	QAction* open_task_action_ = nullptr;
-	QAction* save_task_action_ = nullptr;
-	QAction* exit_action_ = nullptr;
-	QAction* add_classification_map_action_ = nullptr;
-	QAction* add_study_area_action_ = nullptr;
-	QAction* zoom_in_action_ = nullptr;
-	QAction* zoom_out_action_ = nullptr;
-	QAction* pan_action_ = nullptr;
-	QAction* about_action_ = nullptr;
+    // 菜单和工具栏动作。
+    QAction* new_task_action_ = nullptr;
+    QAction* open_task_action_ = nullptr;
+    QAction* save_task_action_ = nullptr;
+    QAction* exit_action_ = nullptr;
+    QAction* add_classification_map_action_ = nullptr;
+    QAction* add_study_area_action_ = nullptr;
+    QAction* zoom_in_action_ = nullptr;
+    QAction* zoom_out_action_ = nullptr;
+    QAction* pan_action_ = nullptr;
+    QAction* about_action_ = nullptr;
 
-	// 主页面控件。
-	QSplitter* main_splitter_ = nullptr;
-	QLabel* map_placeholder_label_ = nullptr;
-	QTabWidget* task_tab_widget_ = nullptr;
+    // 主页面控件。
+    QSplitter* main_splitter_ = nullptr;
+    QLabel* map_placeholder_label_ = nullptr;
+    QTabWidget* task_tab_widget_ = nullptr;
 
-	// 停靠窗口。
-	QDockWidget* layer_dock_widget_ = nullptr;
-	QDockWidget* log_dock_widget_ = nullptr;
-	QTreeWidget* layer_tree_widget_ = nullptr;
-	QPlainTextEdit* log_text_edit_ = nullptr;
+    // 停靠窗口。
+    QDockWidget* layer_dock_widget_ = nullptr;
+    QDockWidget* log_dock_widget_ = nullptr;
+    QTreeWidget* layer_tree_widget_ = nullptr;
+    QPlainTextEdit* log_text_edit_ = nullptr;
 };

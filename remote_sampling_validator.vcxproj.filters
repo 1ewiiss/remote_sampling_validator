@@ -35,6 +35,12 @@
     <ClCompile Include="remote_sampling_validator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\core_types.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\environment_checker.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <None Include="remote_sampling_validator.ico">
       <Filter>Resource Files</Filter>
     </None>
@@ -42,6 +48,12 @@
       <Filter>Resource Files</Filter>
     </ResourceCompile>
     <ClInclude Include="stdafx.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\core_types.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\environment_checker.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClCompile Include="stdafx.cpp">

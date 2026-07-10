@@ -1,4 +1,5 @@
 <RCC>
     <qresource prefix="RemoteSamplingValidator">
+        <file>remote_sampling_validator.ico</file>
     </qresource>
 </RCC>
