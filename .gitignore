@@ -1,0 +1,36 @@
+# Visual Studio cache and user settings
+.vs/
+*.user
+*.suo
+*.aps
+*.VC.db
+*.VC.VC.opendb
+ipch/
+
+# Build output
+x64/
+[Dd]ebug/
+[Rr]elease/
+remote_s.*/
+build/
+out/
+
+# C++ build files
+*.obj
+*.pdb
+*.idb
+*.ilk
+*.pch
+*.tlog
+*.log
+*.exe
+*.dll
+*.res
+*.lastbuildstate
+*.recipe
+
+# Qt generated files
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+.qmake.stash
