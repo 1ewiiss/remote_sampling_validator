@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QString>
 #include <QtWidgets/QMainWindow>
 
 QT_BEGIN_NAMESPACE
@@ -10,6 +11,7 @@ class QPlainTextEdit;
 class QSplitter;
 class QTabWidget;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 namespace Ui {
 class RemoteSamplingValidatorClass;
@@ -25,6 +27,7 @@ public:
 
 private:
     void AppendLog(const QString& message);
+    void HandleAddClassificationMap();
     void CheckCoreEnvironment();
     void CreateActions();
     void CreateCentralArea();
@@ -52,10 +55,15 @@ private:
     QSplitter* main_splitter_ = nullptr;
     QLabel* map_placeholder_label_ = nullptr;
     QTabWidget* task_tab_widget_ = nullptr;
+    QTreeWidget* classification_metadata_tree_widget_ = nullptr;
 
     // 停靠窗口。
     QDockWidget* layer_dock_widget_ = nullptr;
     QDockWidget* log_dock_widget_ = nullptr;
     QTreeWidget* layer_tree_widget_ = nullptr;
+    QTreeWidgetItem* classification_layer_item_ = nullptr;
     QPlainTextEdit* log_text_edit_ = nullptr;
+
+    // 当前成功加载的分类图。
+    QString classification_map_path_;
 };
