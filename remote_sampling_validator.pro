@@ -17,16 +17,16 @@ LIBS += -lgdal
 LIBS += -lproj
 
 SOURCES += \
-    main.cpp \
-    remote_sampling_validator.cpp \
+    src/app/main.cc \
+    src/ui/remote_sampling_validator.cc \
     src/core/core_types.cc \
     src/core/environment_checker.cc
 
 HEADERS += \
-    remote_sampling_validator.h \
+    src/ui/remote_sampling_validator.h \
     stdafx.h \
     src/core/core_types.h \
     src/core/environment_checker.h
 
-FORMS += remote_sampling_validator.ui
-RESOURCES += remote_sampling_validator.qrc
+FORMS += src/ui/remote_sampling_validator.ui
+RESOURCES += src/resources/remote_sampling_validator.qrc

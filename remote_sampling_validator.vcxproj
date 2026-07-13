@@ -92,6 +92,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
+	<AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
@@ -106,15 +107,16 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="Configuration">
     <ClCompile>
-      <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <PrecompiledHeader>Use</PrecompiledHeader>
-      <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
-      <WarningLevel>Level3</WarningLevel>
-      <SDLCheck>true</SDLCheck>
-      <ConformanceMode>true</ConformanceMode>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-    </ClCompile>
+  <MultiProcessorCompilation>true</MultiProcessorCompilation>
+  <PrecompiledHeader>Use</PrecompiledHeader>
+  <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
+  <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+  <WarningLevel>Level3</WarningLevel>
+  <SDLCheck>true</SDLCheck>
+  <ConformanceMode>true</ConformanceMode>
+  <FunctionLevelLinking>true</FunctionLevelLinking>
+  <IntrinsicFunctions>true</IntrinsicFunctions>
+</ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>false</GenerateDebugInformation>
@@ -126,29 +128,35 @@
     </QtMoc>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <QtRcc Include="remote_sampling_validator.qrc" />
-    <QtUic Include="remote_sampling_validator.ui" />
-    <QtMoc Include="remote_sampling_validator.h" />
-    <ClCompile Include="remote_sampling_validator.cpp" />
-    <ClCompile Include="main.cpp" />
-    <ClCompile Include="src\core\core_types.cc">
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="src\core\environment_checker.cc">
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <None Include="remote_sampling_validator.ico" />
-    <ResourceCompile Include="remote_sampling_validator.rc" />
-    <ClInclude Include="src\core\core_types.h" />
-    <ClInclude Include="src\core\environment_checker.h" />
-    <ClInclude Include="stdafx.h" />
-    <ClCompile Include="stdafx.cpp">
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">Create</PrecompiledHeader>
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">Create</PrecompiledHeader>
-    </ClCompile>
-  </ItemGroup>
+  <QtRcc Include="src\resources\remote_sampling_validator.qrc" />
+  <QtUic Include="src\ui\remote_sampling_validator.ui" />
+  <QtMoc Include="src\ui\remote_sampling_validator.h" />
+
+  <ClCompile Include="src\app\main.cc" />
+  <ClCompile Include="src\ui\remote_sampling_validator.cc" />
+
+  <ClCompile Include="src\core\core_types.cc">
+    <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
+    <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
+  </ClCompile>
+
+  <ClCompile Include="src\core\environment_checker.cc">
+    <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
+    <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
+  </ClCompile>
+
+  <None Include="src\resources\remote_sampling_validator.ico" />
+  <ResourceCompile Include="src\resources\remote_sampling_validator.rc" />
+
+  <ClInclude Include="src\core\core_types.h" />
+  <ClInclude Include="src\core\environment_checker.h" />
+  <ClInclude Include="stdafx.h" />
+
+  <ClCompile Include="stdafx.cpp">
+    <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">Create</PrecompiledHeader>
+    <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">Create</PrecompiledHeader>
+  </ClCompile>
+</ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Condition="Exists('$(QtMsBuild)\qt.targets')">
     <Import Project="$(QtMsBuild)\qt.targets" />

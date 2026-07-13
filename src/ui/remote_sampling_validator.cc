@@ -1,6 +1,6 @@
 #include "stdafx.h"
 
-#include "remote_sampling_validator.h"
+#include "src/ui/remote_sampling_validator.h"
 
 #include <algorithm>
 #include <array>
