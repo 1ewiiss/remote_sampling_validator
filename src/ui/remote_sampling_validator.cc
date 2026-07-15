@@ -33,11 +33,13 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
+#include <QtCore/QSignalBlocker>
+#include <QtCore/QSize>
 #include <QtCore/QStringList>
+#include <QtGui/QImage>
+#include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHeaderView>
-#include <QtCore/QSize>
-#include <QtGui/QImage>
 
 #include "src/core/core_types.h"
 #include "src/core/environment_checker.h"
@@ -326,6 +328,12 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 	ui_(new Ui::RemoteSamplingValidatorClass()) {
 	ui_->setupUi(this);
 
+	qRegisterMetaType<sampling::RasterDisplayData>(
+		"sampling::RasterDisplayData");
+
+	qRegisterMetaType<sampling::StudyAreaDisplayData>(
+		"sampling::StudyAreaDisplayData");
+
 	setWindowTitle(tr("自动化遥感抽样验证软件"));
 	setMinimumSize(1100, 700);
 	resize(1440, 900);
@@ -381,8 +389,8 @@ void RemoteSamplingValidator::ShowClassificationMapError(
 		5000);
 }
 
-bool RemoteSamplingValidator::TrySetRasterPreview(
-	const QImage& image,
+bool RemoteSamplingValidator::TrySetRasterDisplayData(
+	const sampling::RasterDisplayData& data,
 	const QString& source_path) {
 	if (map_canvas_ == nullptr) {
 		ShowClassificationMapError(
@@ -391,22 +399,292 @@ bool RemoteSamplingValidator::TrySetRasterPreview(
 		return false;
 	}
 
-	QString preview_error;
+	QString display_error;
 
-	if (!map_canvas_->SetRasterPreview(
-		image,
-		&preview_error)) {
+	if (!map_canvas_->SetRasterLayer(
+		data,
+		&display_error)) {
 		ShowClassificationMapError(
 			source_path,
-			preview_error);
+			display_error);
 		return false;
 	}
 
+	if (fit_classification_action_ != nullptr) {
+		fit_classification_action_->setEnabled(true);
+	}
+
 	AppendLog(
-		tr("[预览] 分类图预览更新成功：%1")
-		.arg(QDir::toNativeSeparators(source_path)));
+		tr("[地图] 分类图显示数据更新成功：%1")
+		.arg(QDir::toNativeSeparators(
+			source_path)));
 
 	return true;
+}
+
+bool RemoteSamplingValidator::TrySetStudyAreaDisplayData(
+	const sampling::StudyAreaDisplayData& data,
+	const QString& source_path) {
+	if (map_canvas_ == nullptr) {
+		ShowStudyAreaError(
+			source_path,
+			tr("地图画布尚未初始化。"));
+		return false;
+	}
+
+	QString display_error;
+
+	if (!map_canvas_->SetStudyAreaLayer(
+		data,
+		&display_error)) {
+		ShowStudyAreaError(
+			source_path,
+			display_error);
+		return false;
+	}
+
+	if (fit_study_area_action_ != nullptr) {
+		fit_study_area_action_->setEnabled(true);
+	}
+
+	AppendLog(
+		tr("[地图] 研究区显示数据更新成功：%1")
+		.arg(QDir::toNativeSeparators(
+			source_path)));
+
+	return true;
+}
+
+void RemoteSamplingValidator::ApplyRasterDisplayData(
+	const QString& file_path,
+	const sampling::RasterDisplayData& data) {
+	TrySetRasterDisplayData(
+		data,
+		file_path);
+}
+
+void RemoteSamplingValidator::ApplyStudyAreaDisplayData(
+	const QString& file_path,
+	const sampling::StudyAreaDisplayData& data) {
+	TrySetStudyAreaDisplayData(
+		data,
+		file_path);
+}
+
+void RemoteSamplingValidator::ShowStudyAreaError(
+	const QString& file_path,
+	const QString& reason) {
+	const QString display_path =
+		file_path.trimmed().isEmpty()
+		? tr("未提供路径")
+		: QDir::toNativeSeparators(file_path);
+
+	const QString display_reason =
+		reason.trimmed().isEmpty()
+		? tr("未知错误。")
+		: reason;
+
+	const QString error_message =
+		tr("无法加载所选研究区：\n%1\n\n原因：%2")
+		.arg(display_path)
+		.arg(display_reason);
+
+	QMessageBox::critical(
+		this,
+		tr("研究区加载失败"),
+		error_message);
+
+	AppendLog(
+		tr("[研究区][错误] 加载失败：%1；原因：%2")
+		.arg(display_path)
+		.arg(display_reason));
+
+	statusBar()->showMessage(
+		tr("研究区加载失败"),
+		5000);
+}
+
+void RemoteSamplingValidator::ApplyStudyAreaLoadResult(
+	const QString& file_path,
+	bool ok,
+	const QString& error_message,
+	const QString& geometry_type,
+	qint64 feature_count,
+	const QString& coordinate_system,
+	const QString& extent) {
+	if (!ok) {
+		ShowStudyAreaError(
+			file_path,
+			error_message);
+		return;
+	}
+
+	if (file_path.trimmed().isEmpty()) {
+		ShowStudyAreaError(
+			file_path,
+			tr("研究区读取接口没有返回文件路径。"));
+		return;
+	}
+
+	if (feature_count <= 0) {
+		ShowStudyAreaError(
+			file_path,
+			tr("研究区中没有有效要素。"));
+		return;
+	}
+
+	if (study_area_metadata_tree_widget_ == nullptr ||
+		layer_tree_widget_ == nullptr) {
+		ShowStudyAreaError(
+			file_path,
+			tr("研究区界面尚未初始化。"));
+		return;
+	}
+
+	const QString absolute_path =
+		QFileInfo(file_path).absoluteFilePath();
+
+	const QString display_path =
+		QDir::toNativeSeparators(absolute_path);
+
+	const QString display_geometry_type =
+		geometry_type.trimmed().isEmpty()
+		? tr("未知")
+		: geometry_type;
+
+	const QString display_coordinate_system =
+		coordinate_system.trimmed().isEmpty()
+		? tr("未定义")
+		: coordinate_system;
+
+	const QString display_extent =
+		extent.trimmed().isEmpty()
+		? tr("未定义")
+		: extent;
+
+	// 所有检查都通过以后，才开始更新正式界面状态。
+	study_area_path_ = display_path;
+
+	study_area_metadata_tree_widget_->clear();
+
+	const auto add_metadata_row =
+		[this](const QString& property,
+			const QString& value) {
+				auto* item = new QTreeWidgetItem(
+					study_area_metadata_tree_widget_);
+				item->setText(0, property);
+				item->setText(1, value);
+				item->setToolTip(1, value);
+		};
+
+	add_metadata_row(
+		tr("路径"),
+		display_path);
+
+	add_metadata_row(
+		tr("几何类型"),
+		display_geometry_type);
+
+	add_metadata_row(
+		tr("要素数量"),
+		QString::number(feature_count));
+
+	add_metadata_row(
+		tr("坐标系"),
+		display_coordinate_system);
+
+	add_metadata_row(
+		tr("空间范围"),
+		display_extent);
+
+	// 节点只创建一次；后续加载只更新内容。
+	{
+		QSignalBlocker blocker(
+			layer_tree_widget_);
+
+		if (study_area_layer_item_ == nullptr) {
+			study_area_layer_item_ =
+				new QTreeWidgetItem();
+
+			study_area_layer_item_->setFlags(
+				study_area_layer_item_->flags() |
+				Qt::ItemIsUserCheckable |
+				Qt::ItemIsSelectable |
+				Qt::ItemIsEnabled);
+
+			study_area_layer_item_->setCheckState(
+				0,
+				Qt::Checked);
+
+			// 如果分类图尚未加载，先位于 0；
+			// 分类图以后插入 0 时会自动把研究区推到 1。
+			const int insertion_index =
+				classification_layer_item_ == nullptr
+				? 0
+				: 1;
+
+			layer_tree_widget_->insertTopLevelItem(
+				insertion_index,
+				study_area_layer_item_);
+		}
+
+		const QString file_name =
+			QFileInfo(absolute_path).fileName();
+
+		study_area_layer_item_->setText(
+			0,
+			tr("研究区：%1").arg(file_name));
+
+		study_area_layer_item_->setToolTip(
+			0,
+			display_path);
+
+		study_area_layer_item_->setData(
+			0,
+			Qt::UserRole,
+			QStringLiteral("study_area"));
+
+		study_area_layer_item_->setData(
+			0,
+			Qt::UserRole + 1,
+			display_path);
+
+		study_area_layer_item_->setData(
+			0,
+			Qt::UserRole + 2,
+			display_geometry_type);
+	}
+
+	// 必须放在 QSignalBlocker 作用域外，
+	// 让 currentItemChanged 信号正常更新当前操作图层。
+	layer_tree_widget_->setCurrentItem(
+		study_area_layer_item_);
+
+	// 数据导入页是第 2 个标签页。
+	task_tab_widget_->setCurrentIndex(1);
+
+	if (coordinate_system.trimmed().isEmpty()) {
+		AppendLog(
+			tr("[研究区][警告] 研究区没有坐标系：%1")
+			.arg(display_path));
+	}
+
+	if (extent.trimmed().isEmpty()) {
+		AppendLog(
+			tr("[研究区][警告] 研究区空间范围未定义：%1")
+			.arg(display_path));
+	}
+
+	AppendLog(
+		tr("[研究区] 加载成功：%1；"
+			"几何类型：%2；要素数量：%3")
+		.arg(display_path)
+		.arg(display_geometry_type)
+		.arg(feature_count));
+
+	statusBar()->showMessage(
+		tr("研究区加载成功"),
+		5000);
 }
 
 void RemoteSamplingValidator::HandleAddClassificationMap() {
@@ -443,17 +721,23 @@ void RemoteSamplingValidator::HandleAddClassificationMap() {
 	const RasterMetadata& metadata =
 		metadata_result.metadata;
 
-	// TODO(student-b): 等 B 提供缩放后的 QImage 后，
-	// 必须在更新路径、元数据和图层节点之前调用：
+	// TODO(student-b):
+	// B 后续返回 RasterDisplayData 后，在更新正式状态前调用：
 	//
-	// if (!TrySetRasterPreview(preview_image, file_path)) {
+	// if (!TrySetRasterDisplayData(
+	//         raster_display_data,
+	//         file_path)) {
 	//     return;
 	// }
 	//
-	// B 负责从 GeoTIFF 读取像素、颜色表/灰度/RGB 转换
-	// 以及大影像降采样；A 只负责接收并显示 QImage。
-
-	// 只有完整读取成功后才更新当前状态。
+	// RasterDisplayData 必须包含：
+	// 1. 已降采样并完成颜色转换的 preview；
+	// 2. 与 preview 对应的 image_to_map_transform；
+	// 3. 数值地图范围 extent；
+	// 4. 仅供显示的 coordinate_system。
+	//
+	// A 不读取栅格像素，不计算 GDAL 仿射矩阵，
+	// 不比较坐标系，也不执行坐标转换。
 	classification_map_path_ = metadata.path;
 
 	classification_metadata_tree_widget_->clear();
@@ -483,23 +767,52 @@ void RemoteSamplingValidator::HandleAddClassificationMap() {
 	add_metadata_row(tr("范围"), metadata.extent);
 	add_metadata_row(tr("NoData"), metadata.no_data);
 
-	// 始终复用一个“分类图”节点，避免连续选择产生重复项。
-	if (classification_layer_item_ == nullptr) {
-		classification_layer_item_ =
-			new QTreeWidgetItem(layer_tree_widget_);
+	// 分类图固定在树的第 0 行，节点只创建一次。
+	{
+		QSignalBlocker blocker(
+			layer_tree_widget_);
+
+		if (classification_layer_item_ == nullptr) {
+			classification_layer_item_ =
+				new QTreeWidgetItem();
+
+			classification_layer_item_->setFlags(
+				classification_layer_item_->flags() |
+				Qt::ItemIsUserCheckable |
+				Qt::ItemIsSelectable |
+				Qt::ItemIsEnabled);
+
+			classification_layer_item_->setCheckState(
+				0,
+				Qt::Checked);
+
+			layer_tree_widget_->insertTopLevelItem(
+				0,
+				classification_layer_item_);
+		}
+
+		const QString file_name =
+			QFileInfo(metadata.path).fileName();
+
+		classification_layer_item_->setText(
+			0,
+			tr("分类图：%1").arg(file_name));
+
+		classification_layer_item_->setToolTip(
+			0,
+			metadata.path);
+
+		classification_layer_item_->setData(
+			0,
+			Qt::UserRole,
+			QStringLiteral(
+				"classification_map"));
+
+		classification_layer_item_->setData(
+			0,
+			Qt::UserRole + 1,
+			metadata.path);
 	}
-
-	const QString file_name =
-		QFileInfo(metadata.path).fileName();
-
-	classification_layer_item_->setText(
-		0, tr("分类图：%1").arg(file_name));
-	classification_layer_item_->setToolTip(
-		0, metadata.path);
-	classification_layer_item_->setData(
-		0, Qt::UserRole, QStringLiteral("classification_map"));
-	classification_layer_item_->setData(
-		0, Qt::UserRole + 1, metadata.path);
 
 	layer_tree_widget_->setCurrentItem(
 		classification_layer_item_);
@@ -512,12 +825,133 @@ void RemoteSamplingValidator::HandleAddClassificationMap() {
 		.arg(metadata.path));
 
 	AppendLog(
-		tr("[预览] A 侧 MapCanvas 已就绪；"
-			"影像预览等待 B 提供缩放后的 QImage。"));
+		tr("[地图] MapCanvas 已准备接收分类图显示数据；"
+			"等待 B 返回 preview、数值范围和"
+			"像素到统一地图坐标的变换。"));
 
 	statusBar()->showMessage(
-		tr("分类图元数据加载成功，影像预览待接入"),
+		tr("分类图元数据已加载，等待 B 返回地图显示数据"),
 		5000);
+}
+
+void RemoteSamplingValidator::HandleAddStudyArea() {
+	QString initial_directory;
+
+	if (!study_area_path_.isEmpty()) {
+		initial_directory =
+			QFileInfo(study_area_path_).absolutePath();
+	}
+
+	const QString file_path =
+		QFileDialog::getOpenFileName(
+			this,
+			tr("选择研究区"),
+			initial_directory,
+			tr("研究区文件 (*.shp *.geojson *.json);;"
+				"ESRI Shapefile (*.shp);;"
+				"GeoJSON (*.geojson *.json);;"
+				"所有文件 (*.*)"));
+
+	// 用户取消时直接退出：
+	// 不写日志、不弹错误、不改变旧状态。
+	if (file_path.isEmpty()) {
+		return;
+	}
+
+	// A 只负责把路径发送给 B。
+	emit StudyAreaLoadRequested(file_path);
+
+	// 当前 B 只完成到第 2 天，尚未提供 VectorReader。
+	// A 只保留请求和文字提示，不读取矢量文件。
+	AppendLog(
+		tr("[研究区] 已发送读取请求：%1；"
+			"等待 B 返回 StudyAreaDisplayData。"
+			"其中面坐标必须已经统一到分类图坐标系，"
+			"A 不进行坐标系判断或 PROJ 转换。")
+		.arg(QDir::toNativeSeparators(
+			file_path)));
+
+	statusBar()->showMessage(
+		tr("研究区请求已发送，等待 B 返回统一坐标几何"),
+		5000);
+}
+
+void RemoteSamplingValidator::HandleLayerItemChanged(
+	QTreeWidgetItem* item,
+	int column) {
+	if (item == nullptr ||
+		column != 0 ||
+		map_canvas_ == nullptr) {
+		return;
+	}
+
+	const QString layer_type =
+		item->data(
+			0,
+			Qt::UserRole).toString();
+
+	const bool visible =
+		item->checkState(0) == Qt::Checked;
+
+	if (layer_type ==
+		QStringLiteral("classification_map")) {
+		map_canvas_->SetLayerVisible(
+			MapLayerType::kClassificationMap,
+			visible);
+
+		AppendLog(
+			visible
+			? tr("[图层] 分类图已显示。")
+			: tr("[图层] 分类图已隐藏。"));
+		return;
+	}
+
+	if (layer_type ==
+		QStringLiteral("study_area")) {
+		map_canvas_->SetLayerVisible(
+			MapLayerType::kStudyArea,
+			visible);
+
+		AppendLog(
+			visible
+			? tr("[图层] 研究区已显示。")
+			: tr("[图层] 研究区已隐藏。"));
+	}
+}
+
+void RemoteSamplingValidator::HandleCurrentLayerChanged(
+	QTreeWidgetItem* current,
+	QTreeWidgetItem* /* previous */) {
+	if (current == nullptr ||
+		map_canvas_ == nullptr) {
+		return;
+	}
+
+	const QString layer_type =
+		current->data(
+			0,
+			Qt::UserRole).toString();
+
+	if (layer_type ==
+		QStringLiteral("classification_map")) {
+		map_canvas_->SetActiveLayer(
+			MapLayerType::kClassificationMap);
+
+		statusBar()->showMessage(
+			tr("当前操作图层：分类图"),
+			3000);
+		return;
+	}
+
+	if (layer_type ==
+		QStringLiteral("study_area")) {
+		map_canvas_->SetActiveLayer(
+			MapLayerType::kStudyArea);
+
+		statusBar()->showMessage(
+			tr("当前操作图层：研究区"),
+			3000);
+	}
 }
 
 void RemoteSamplingValidator::CheckCoreEnvironment() {
@@ -551,10 +985,42 @@ void RemoteSamplingValidator::CreateActions() {
 	add_study_area_action_ =
 		create_action("action_add_study_area", tr("添加研究区"));
 
-	zoom_in_action_ = create_action("action_zoom_in", tr("放大"));
-	zoom_out_action_ = create_action("action_zoom_out", tr("缩小"));
-	pan_action_ = create_action("action_pan", tr("平移"));
-	about_action_ = create_action("action_about", tr("关于"));
+	zoom_in_action_ =
+		create_action(
+			"action_zoom_in",
+			tr("放大"));
+
+	zoom_out_action_ =
+		create_action(
+			"action_zoom_out",
+			tr("缩小"));
+
+	pan_action_ =
+		create_action(
+			"action_pan",
+			tr("平移"));
+
+	fit_classification_action_ =
+		create_action(
+			"action_fit_classification",
+			tr("缩放至分类图"));
+
+	fit_study_area_action_ =
+		create_action(
+			"action_fit_study_area",
+			tr("缩放至研究区"));
+
+	about_action_ =
+		create_action(
+			"action_about",
+			tr("关于"));
+
+	// 平移是一个模式，必须允许选中和取消选中。
+	pan_action_->setCheckable(true);
+
+	// 没有收到对应显示数据前不能执行范围缩放。
+	fit_classification_action_->setEnabled(false);
+	fit_study_area_action_->setEnabled(false);
 
 	new_task_action_->setShortcut(QKeySequence::New);
 	open_task_action_->setShortcut(QKeySequence::Open);
@@ -575,8 +1041,11 @@ void RemoteSamplingValidator::CreateActions() {
 		&QAction::triggered,
 		this,
 		&RemoteSamplingValidator::HandleAddClassificationMap);
-	connect(add_study_area_action_, &QAction::triggered, this,
-		[this]() { AppendLog(tr("[数据] 已请求添加研究区，后续将接入 VectorReader。")); });
+	connect(
+		add_study_area_action_,
+		&QAction::triggered,
+		this,
+		&RemoteSamplingValidator::HandleAddStudyArea);
 	connect(about_action_, &QAction::triggered,
 		this, &RemoteSamplingValidator::ShowAboutDialog);
 }
@@ -605,6 +1074,38 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		&QAction::triggered,
 		map_canvas_,
 		&MapCanvas::ZoomOut);
+
+	connect(
+		pan_action_,
+		&QAction::toggled,
+		map_canvas_,
+		&MapCanvas::SetPanEnabled);
+
+	connect(
+		fit_classification_action_,
+		&QAction::triggered,
+		this,
+		[this]() {
+			if (map_canvas_ == nullptr) {
+				return;
+			}
+
+			map_canvas_->FitToLayer(
+				MapLayerType::kClassificationMap);
+		});
+
+	connect(
+		fit_study_area_action_,
+		&QAction::triggered,
+		this,
+		[this]() {
+			if (map_canvas_ == nullptr) {
+				return;
+			}
+
+			map_canvas_->FitToLayer(
+				MapLayerType::kStudyArea);
+		});
 
 	task_tab_widget_ = new QTabWidget();
 	task_tab_widget_->setObjectName("task_tab_widget");
@@ -662,9 +1163,66 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	initial_item->setText(0, tr("状态"));
 	initial_item->setText(1, tr("尚未加载分类图"));
 
-	data_import_layout->addWidget(classification_title);
+	auto* study_area_title =
+		new QLabel(tr("研究区信息"), data_import_page);
+
+	study_area_title->setStyleSheet(
+		"QLabel { font-size: 16px; font-weight: bold; }");
+
+	study_area_metadata_tree_widget_ =
+		new QTreeWidget(data_import_page);
+
+	study_area_metadata_tree_widget_->setObjectName(
+		"study_area_metadata_tree_widget");
+
+	study_area_metadata_tree_widget_->setColumnCount(2);
+
+	study_area_metadata_tree_widget_->setHeaderLabels(
+		QStringList() << tr("属性") << tr("值"));
+
+	study_area_metadata_tree_widget_->setRootIsDecorated(false);
+
+	study_area_metadata_tree_widget_->setAlternatingRowColors(true);
+
+	study_area_metadata_tree_widget_->header()->setSectionResizeMode(
+		0,
+		QHeaderView::ResizeToContents);
+
+	study_area_metadata_tree_widget_->header()->setSectionResizeMode(
+		1,
+		QHeaderView::Stretch);
+
+	auto* study_area_initial_item =
+		new QTreeWidgetItem(
+			study_area_metadata_tree_widget_);
+
+	study_area_initial_item->setText(
+		0,
+		tr("状态"));
+
+	study_area_initial_item->setText(
+		1,
+		tr("尚未加载研究区"));
+
+	data_import_layout->addWidget(
+		classification_title);
+
 	data_import_layout->addWidget(
 		classification_metadata_tree_widget_);
+
+	data_import_layout->addWidget(
+		study_area_title);
+
+	data_import_layout->addWidget(
+		study_area_metadata_tree_widget_);
+
+	data_import_layout->setStretchFactor(
+		classification_metadata_tree_widget_,
+		1);
+
+	data_import_layout->setStretchFactor(
+		study_area_metadata_tree_widget_,
+		1);
 
 	task_tab_widget_->addTab(
 		data_import_page, tr("数据导入"));
@@ -693,6 +1251,23 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	layer_tree_widget_ = new QTreeWidget(layer_contents);
 	layer_tree_widget_->setObjectName("layer_tree_widget");
 	layer_tree_widget_->setHeaderLabel(tr("图层"));
+
+	layer_tree_widget_->setSelectionMode(
+		QAbstractItemView::SingleSelection);
+
+	connect(
+		layer_tree_widget_,
+		&QTreeWidget::itemChanged,
+		this,
+		&RemoteSamplingValidator::
+		HandleLayerItemChanged);
+
+	connect(
+		layer_tree_widget_,
+		&QTreeWidget::currentItemChanged,
+		this,
+		&RemoteSamplingValidator::
+		HandleCurrentLayerChanged);
 
 	layer_layout->addWidget(layer_tree_widget_);
 	layer_dock_widget_->setWidget(layer_contents);
@@ -750,11 +1325,19 @@ void RemoteSamplingValidator::CreateMenus() {
 	view_menu->addAction(layer_view_action);
 	view_menu->addAction(log_view_action);
 
-	auto* tools_menu = menuBar()->addMenu(tr("工具(&T)"));
+	auto* tools_menu =
+		menuBar()->addMenu(tr("工具(&T)"));
+
 	tools_menu->setObjectName("tools_menu");
+
 	tools_menu->addAction(zoom_in_action_);
 	tools_menu->addAction(zoom_out_action_);
 	tools_menu->addAction(pan_action_);
+	tools_menu->addSeparator();
+	tools_menu->addAction(
+		fit_classification_action_);
+	tools_menu->addAction(
+		fit_study_area_action_);
 
 	auto* help_menu = menuBar()->addMenu(tr("帮助(&H)"));
 	help_menu->setObjectName("help_menu");
@@ -780,6 +1363,11 @@ void RemoteSamplingValidator::CreateToolBar() {
 	tool_bar->addAction(zoom_in_action_);
 	tool_bar->addAction(zoom_out_action_);
 	tool_bar->addAction(pan_action_);
+	tool_bar->addSeparator();
+	tool_bar->addAction(
+		fit_classification_action_);
+	tool_bar->addAction(
+		fit_study_area_action_);
 }
 
 void RemoteSamplingValidator::InitializeStatusBar() {
