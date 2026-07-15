@@ -2,11 +2,12 @@
 
 #include <QtCore/QString>
 #include <QtWidgets/QMainWindow>
+class MapCanvas;
 
 QT_BEGIN_NAMESPACE
 class QAction;
 class QDockWidget;
-class QLabel;
+class QImage;
 class QPlainTextEdit;
 class QSplitter;
 class QTabWidget;
@@ -36,6 +37,12 @@ private:
     void CreateToolBar();
     void InitializeStatusBar();
     void ShowAboutDialog();
+    void ShowClassificationMapError(
+        const QString& file_path,
+        const QString& reason);
+    bool TrySetRasterPreview(
+        const QImage& image,
+        const QString& source_path);
 
     Ui::RemoteSamplingValidatorClass* ui_ = nullptr;
 
@@ -53,7 +60,7 @@ private:
 
     // 主页面控件。
     QSplitter* main_splitter_ = nullptr;
-    QLabel* map_placeholder_label_ = nullptr;
+    MapCanvas* map_canvas_ = nullptr;
     QTabWidget* task_tab_widget_ = nullptr;
     QTreeWidget* classification_metadata_tree_widget_ = nullptr;
 

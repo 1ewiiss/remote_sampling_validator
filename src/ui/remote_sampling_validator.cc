@@ -17,7 +17,6 @@
 #include <QtGui/QKeySequence>
 #include <QtWidgets/QAction>
 #include <QtWidgets/QDockWidget>
-#include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QMenu>
@@ -37,10 +36,13 @@
 #include <QtCore/QStringList>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHeaderView>
+#include <QtCore/QSize>
+#include <QtGui/QImage>
 
 #include "src/core/core_types.h"
 #include "src/core/environment_checker.h"
 #include "ui_remote_sampling_validator.h"
+#include "src/ui/map_canvas.h"
 
 namespace {
 
@@ -348,6 +350,65 @@ void RemoteSamplingValidator::AppendLog(const QString& message) {
 	log_text_edit_->appendPlainText(message);
 }
 
+void RemoteSamplingValidator::ShowClassificationMapError(
+	const QString& file_path,
+	const QString& reason) {
+	const QString display_path =
+		QDir::toNativeSeparators(file_path);
+
+	const QString display_reason =
+		reason.trimmed().isEmpty()
+		? tr("未知错误。")
+		: reason;
+
+	const QString error_message =
+		tr("无法加载所选分类图：\n%1\n\n原因：%2")
+		.arg(display_path)
+		.arg(display_reason);
+
+	QMessageBox::critical(
+		this,
+		tr("分类图加载失败"),
+		error_message);
+
+	AppendLog(
+		tr("[数据][错误] 分类图加载失败：%1；原因：%2")
+		.arg(display_path)
+		.arg(display_reason));
+
+	statusBar()->showMessage(
+		tr("分类图加载失败"),
+		5000);
+}
+
+bool RemoteSamplingValidator::TrySetRasterPreview(
+	const QImage& image,
+	const QString& source_path) {
+	if (map_canvas_ == nullptr) {
+		ShowClassificationMapError(
+			source_path,
+			tr("地图画布尚未初始化。"));
+		return false;
+	}
+
+	QString preview_error;
+
+	if (!map_canvas_->SetRasterPreview(
+		image,
+		&preview_error)) {
+		ShowClassificationMapError(
+			source_path,
+			preview_error);
+		return false;
+	}
+
+	AppendLog(
+		tr("[预览] 分类图预览更新成功：%1")
+		.arg(QDir::toNativeSeparators(source_path)));
+
+	return true;
+}
+
 void RemoteSamplingValidator::HandleAddClassificationMap() {
 	QString initial_directory;
 
@@ -369,35 +430,28 @@ void RemoteSamplingValidator::HandleAddClassificationMap() {
 		return;
 	}
 
-	const RasterReadResult result =
+	const RasterReadResult metadata_result =
 		ReadRasterMetadata(file_path);
 
-	if (!result.ok) {
-		const QString display_path =
-			QDir::toNativeSeparators(file_path);
-
-		const QString error_message =
-			tr("无法打开所选分类图：\n%1\n\n原因：%2")
-			.arg(display_path)
-			.arg(result.error_message);
-
-		QMessageBox::critical(
-			this, tr("分类图加载失败"), error_message);
-
-		AppendLog(
-			tr("[数据][错误] 分类图加载失败：%1；原因：%2")
-			.arg(display_path)
-			.arg(result.error_message));
-
-		statusBar()->showMessage(
-			tr("分类图加载失败"), 5000);
-
-		// 注意：这里不清空元数据、不删除旧节点，
-		// 因此上一次成功结果会被保留。
+	if (!metadata_result.ok) {
+		ShowClassificationMapError(
+			file_path,
+			metadata_result.error_message);
 		return;
 	}
 
-	const RasterMetadata& metadata = result.metadata;
+	const RasterMetadata& metadata =
+		metadata_result.metadata;
+
+	// TODO(student-b): 等 B 提供缩放后的 QImage 后，
+	// 必须在更新路径、元数据和图层节点之前调用：
+	//
+	// if (!TrySetRasterPreview(preview_image, file_path)) {
+	//     return;
+	// }
+	//
+	// B 负责从 GeoTIFF 读取像素、颜色表/灰度/RGB 转换
+	// 以及大影像降采样；A 只负责接收并显示 QImage。
 
 	// 只有完整读取成功后才更新当前状态。
 	classification_map_path_ = metadata.path;
@@ -454,11 +508,16 @@ void RemoteSamplingValidator::HandleAddClassificationMap() {
 	task_tab_widget_->setCurrentIndex(1);
 
 	AppendLog(
-		tr("[数据] 分类图加载成功：%1")
+		tr("[数据] 分类图元数据加载成功：%1")
 		.arg(metadata.path));
 
+	AppendLog(
+		tr("[预览] A 侧 MapCanvas 已就绪；"
+			"影像预览等待 B 提供缩放后的 QImage。"));
+
 	statusBar()->showMessage(
-		tr("分类图加载成功"), 5000);
+		tr("分类图元数据加载成功，影像预览待接入"),
+		5000);
 }
 
 void RemoteSamplingValidator::CheckCoreEnvironment() {
@@ -531,22 +590,21 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	main_splitter_->setObjectName("main_splitter");
 	central_layout->addWidget(main_splitter_);
 
-	map_placeholder_label_ =
-		new QLabel(tr("地图显示区\n（待接入地图渲染模块）"));
-	map_placeholder_label_->setObjectName("map_placeholder_label");
-	map_placeholder_label_->setAlignment(Qt::AlignCenter);
-	map_placeholder_label_->setFrameShape(QFrame::StyledPanel);
-	map_placeholder_label_->setMinimumSize(560, 400);
-	map_placeholder_label_->setSizePolicy(
-		QSizePolicy::Expanding, QSizePolicy::Expanding);
-	map_placeholder_label_->setStyleSheet(
-		"QLabel {"
-		"  color: #666666;"
-		"  background-color: #f5f5f5;"
-		"  border: 1px solid #cccccc;"
-		"  font-size: 18px;"
-		"}");
-	main_splitter_->addWidget(map_placeholder_label_);
+	map_canvas_ = new MapCanvas(main_splitter_);
+	map_canvas_->setObjectName("map_canvas");
+	main_splitter_->addWidget(map_canvas_);
+
+	connect(
+		zoom_in_action_,
+		&QAction::triggered,
+		map_canvas_,
+		&MapCanvas::ZoomIn);
+
+	connect(
+		zoom_out_action_,
+		&QAction::triggered,
+		map_canvas_,
+		&MapCanvas::ZoomOut);
 
 	task_tab_widget_ = new QTabWidget();
 	task_tab_widget_->setObjectName("task_tab_widget");

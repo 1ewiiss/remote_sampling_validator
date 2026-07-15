@@ -19,11 +19,13 @@ LIBS += -lproj
 SOURCES += \
     src/app/main.cc \
     src/ui/remote_sampling_validator.cc \
+    src/ui/map_canvas.cc \
     src/core/core_types.cc \
     src/core/environment_checker.cc
 
 HEADERS += \
     src/ui/remote_sampling_validator.h \
+    src/ui/map_canvas.h \
     stdafx.h \
     src/core/core_types.h \
     src/core/environment_checker.h
