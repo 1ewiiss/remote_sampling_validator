@@ -3,4 +3,6 @@
     <Platform Name="x64" />
   </Configurations>
   <Project Path="remote_sampling_validator.vcxproj" Id="0793a31e-471d-4064-84ef-ed77118f21dc" />
+  <Project Path="tests\raster_reader_test.vcxproj" Id="b8e2c755-d6cb-46e5-aedb-5c4e62d8cf70" />
+  <Project Path="tests\vector_reader_test.vcxproj" Id="f0cfbc77-ec8f-4e29-ab0e-c3aeaf7a824e" />
 </Solution>

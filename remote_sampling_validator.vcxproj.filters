@@ -41,6 +41,12 @@
     <ClCompile Include="src\core\environment_checker.cc">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\raster_reader.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\vector_reader.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <None Include="src\resources\remote_sampling_validator.ico">
       <Filter>Resource Files</Filter>
     </None>
@@ -54,6 +60,15 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\core\environment_checker.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\map_display_types.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\raster_reader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\vector_reader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClCompile Include="stdafx.cpp">

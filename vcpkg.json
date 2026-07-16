@@ -1,7 +1,13 @@
 {
-  "builtin-baseline": "97b19caab97ab0c8d36c93230046c8c45fcd41d0",
+  "builtin-baseline": "d87340acc46bdeda386037b38aca30136e667e47",
   "dependencies": [
-    "gdal",
-    "proj"
+    {
+      "name": "gdal",
+      "default-features": false
+    },
+    {
+      "name": "proj",
+      "default-features": false
+    }
   ]
 }
