@@ -179,6 +179,41 @@ int main() {
     ok = ExpectNear(info.extent.max_y, 204.0, "extent max y should match transformed corners") && ok;
     ok = ExpectTrue(!info.projection_wkt.isEmpty(), "projection WKT should be captured") && ok;
 
+    const sampling::RasterDisplayData&
+        display_data =
+        reader.display_data();
+
+    ok = ExpectTrue(
+        !display_data.preview.isNull(),
+        "raster preview should not be empty") &&
+        ok;
+
+    ok = ExpectTrue(
+        display_data.preview.width() <= 2048 &&
+        display_data.preview.height() <= 2048,
+        "raster preview should be downsampled") &&
+        ok;
+
+    ok = ExpectTrue(
+        display_data
+        .image_to_map_transform
+        .isInvertible(),
+        "raster display transform should be invertible") &&
+        ok;
+
+    ok = ExpectTrue(
+        display_data.extent.min_x <
+        display_data.extent.max_x &&
+        display_data.extent.min_y <
+        display_data.extent.max_y,
+        "raster display extent should be valid") &&
+        ok;
+
+    ok = ExpectTrue(
+        !display_data.coordinate_system.isEmpty(),
+        "raster display coordinate system should not be empty") &&
+        ok;
+
     double map_x = 0.0;
     double map_y = 0.0;
     const sampling::OperationResult pixel_to_geo_result = reader.PixelToGeo(2.5, 1.5, &map_x, &map_y);

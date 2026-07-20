@@ -28,7 +28,7 @@ namespace sampling {
     };
 
     struct RasterDisplayData {
-        // B 已经完成颜色表、灰度或 RGB 转换，并且已经降采样。
+        // B 返回前必须完成颜色转换和降采样。
         QImage preview;
 
         // 数值地图范围。
@@ -43,7 +43,7 @@ namespace sampling {
     };
 
     struct StudyAreaDisplayData {
-        // B 保证这些点已经统一到分类图坐标系。
+        // B 返回前必须把这些点转换到分类图坐标系。
         QVector<MapPolygon> polygons;
 
         MapExtent extent;

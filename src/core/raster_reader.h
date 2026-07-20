@@ -7,6 +7,7 @@
 #include <QString>
 
 #include "core_types.h"
+#include "map_display_types.h"
 
 namespace sampling {
 
@@ -47,10 +48,12 @@ public:
 
     bool IsOpen() const;
     const RasterInfo& info() const;
+    const RasterDisplayData& display_data() const;
 
 private:
     GDALDatasetH dataset_ = nullptr;
     RasterInfo info_;
+    RasterDisplayData display_data_;
 };
 
 }  // namespace sampling

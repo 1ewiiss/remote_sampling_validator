@@ -2,7 +2,9 @@
 
 #include "src/ui/map_canvas.h"
 
+#include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include <QtGui/QBrush>
 #include <QtGui/QColor>
@@ -11,6 +13,8 @@
 #include <QtGui/QPen>
 #include <QtGui/QPixmap>
 #include <QtGui/QResizeEvent>
+#include <QtGui/QMouseEvent>
+#include <QtWidgets/QGraphicsEllipseItem>
 #include <QtWidgets/QGraphicsItem>
 #include <QtWidgets/QGraphicsItemGroup>
 #include <QtWidgets/QGraphicsPathItem>
@@ -26,6 +30,55 @@ namespace {
         if (error_message != nullptr) {
             *error_message = message;
         }
+    }
+
+    constexpr int kSampleIndexDataKey = 0;
+    constexpr int kReviewStatusDataKey = 1;
+
+    void ApplySampleItemStyle(
+        QGraphicsEllipseItem* item,
+        sampling::ReviewStatus review_status,
+        bool selected) {
+        if (item == nullptr) {
+            return;
+        }
+
+        QColor outline_color(110, 110, 110);
+        QBrush brush(Qt::NoBrush);
+
+        switch (review_status) {
+        case sampling::ReviewStatus::kAccepted:
+            outline_color = QColor(35, 135, 65);
+            brush = QBrush(QColor(55, 180, 85));
+            break;
+
+        case sampling::ReviewStatus::kRejected:
+            outline_color = QColor(185, 35, 35);
+            brush = QBrush(QColor(225, 65, 65));
+            break;
+
+        case sampling::ReviewStatus::kUncertain:
+            outline_color = QColor(185, 135, 0);
+            brush = QBrush(QColor(245, 190, 30));
+            break;
+
+        case sampling::ReviewStatus::kPending:
+        default:
+            // Pending：灰色空心点。
+            break;
+        }
+
+        QPen pen(
+            selected
+            ? QColor(30, 105, 230)
+            : outline_color);
+
+        pen.setWidthF(selected ? 3.0 : 1.8);
+        pen.setCosmetic(true);
+
+        item->setPen(pen);
+        item->setBrush(brush);
+        item->setZValue(selected ? 1.0 : 0.0);
     }
 
 }  // namespace
@@ -228,6 +281,287 @@ bool MapCanvas::SetStudyAreaLayer(
     return true;
 }
 
+bool MapCanvas::SetSamplePoints(
+    const QVector<sampling::Sample>& samples,
+    QString* error_message) {
+    if (error_message != nullptr) {
+        error_message->clear();
+    }
+
+    const bool had_sample_layer =
+        HasLayer(MapLayerType::kSamplePoints);
+
+    bool has_valid_point = false;
+    int invalid_coordinate_count = 0;
+
+    qreal min_x = 0.0;
+    qreal min_y = 0.0;
+    qreal max_x = 0.0;
+    qreal max_y = 0.0;
+
+    // 无效坐标只跳过，不能拒绝整批样本。
+    for (const sampling::Sample& sample : samples) {
+        if (!std::isfinite(sample.x) ||
+            !std::isfinite(sample.y)) {
+            ++invalid_coordinate_count;
+            continue;
+        }
+
+        const QPointF scene_point =
+            ToScenePoint(QPointF(sample.x, sample.y));
+
+        if (!has_valid_point) {
+            min_x = scene_point.x();
+            max_x = scene_point.x();
+            min_y = scene_point.y();
+            max_y = scene_point.y();
+            has_valid_point = true;
+            continue;
+        }
+
+        min_x = std::min(min_x, scene_point.x());
+        max_x = std::max(max_x, scene_point.x());
+        min_y = std::min(min_y, scene_point.y());
+        max_y = std::max(max_y, scene_point.y());
+    }
+
+    QRectF candidate_extent;
+
+    if (has_valid_point) {
+        qreal reference_span = 1.0;
+
+        if (raster_extent_.isValid() &&
+            !raster_extent_.isEmpty()) {
+            reference_span =
+                std::max(
+                    raster_extent_.width(),
+                    raster_extent_.height());
+        }
+        else if (study_area_extent_.isValid() &&
+            !study_area_extent_.isEmpty()) {
+            reference_span =
+                std::max(
+                    study_area_extent_.width(),
+                    study_area_extent_.height());
+        }
+
+        const qreal minimum_span =
+            std::max(
+                reference_span * 0.01,
+                0.000001);
+
+        if (min_x == max_x) {
+            min_x -= minimum_span * 0.5;
+            max_x += minimum_span * 0.5;
+        }
+
+        if (min_y == max_y) {
+            min_y -= minimum_span * 0.5;
+            max_y += minimum_span * 0.5;
+        }
+
+        candidate_extent =
+            QRectF(
+                QPointF(min_x, min_y),
+                QPointF(max_x, max_y))
+            .normalized();
+    }
+
+    const QList<QGraphicsItem*> old_items =
+        sample_points_item_->childItems();
+
+    for (QGraphicsItem* old_item : old_items) {
+        scene_->removeItem(old_item);
+        delete old_item;
+    }
+
+    for (int sample_index = 0;
+        sample_index < samples.size();
+        ++sample_index) {
+        const sampling::Sample& sample =
+            samples.at(sample_index);
+
+        if (!std::isfinite(sample.x) ||
+            !std::isfinite(sample.y)) {
+            continue;
+        }
+
+        auto* sample_item =
+            new QGraphicsEllipseItem(
+                -5.0,
+                -5.0,
+                10.0,
+                10.0,
+                sample_points_item_);
+
+        sample_item->setPos(
+            ToScenePoint(
+                QPointF(sample.x, sample.y)));
+
+        sample_item->setFlag(
+            QGraphicsItem::ItemIgnoresTransformations,
+            true);
+
+        sample_item->setData(
+            kSampleIndexDataKey,
+            sample_index);
+
+        sample_item->setData(
+            kReviewStatusDataKey,
+            static_cast<int>(sample.review_status));
+
+        sample_item->setAcceptedMouseButtons(
+            Qt::LeftButton);
+
+        ApplySampleItemStyle(
+            sample_item,
+            sample.review_status,
+            sample_index == selected_sample_index_);
+    }
+
+    sample_points_extent_ = candidate_extent;
+
+    sample_points_item_->setVisible(
+        sample_points_visible_);
+
+    if (invalid_coordinate_count > 0 &&
+        error_message != nullptr) {
+        *error_message =
+            QStringLiteral(
+                "已跳过 %1 个无效坐标样本；"
+                "这些样本仍保留在样本表中。")
+            .arg(invalid_coordinate_count);
+    }
+
+    UpdateSceneRect();
+
+    // 首次加载才自动缩放。保存确认后刷新颜色时不能跳走。
+    if (!had_sample_layer && has_valid_point) {
+        FitToVisibleLayers();
+    }
+
+    scene_->update();
+    return true;
+}
+
+void MapCanvas::SetSampleSelectedCallback(
+    SampleSelectedCallback callback) {
+    sample_selected_callback_ =
+        std::move(callback);
+}
+
+void MapCanvas::SelectSample(
+    int sample_index) {
+    selected_sample_index_ = sample_index;
+
+    const QList<QGraphicsItem*> items =
+        sample_points_item_->childItems();
+
+    for (QGraphicsItem* item : items) {
+        auto* sample_item =
+            dynamic_cast<QGraphicsEllipseItem*>(item);
+
+        if (sample_item == nullptr) {
+            continue;
+        }
+
+        const int item_sample_index =
+            sample_item->data(
+                kSampleIndexDataKey).toInt();
+
+        const auto review_status =
+            static_cast<sampling::ReviewStatus>(
+                sample_item->data(
+                    kReviewStatusDataKey).toInt());
+
+        ApplySampleItemStyle(
+            sample_item,
+            review_status,
+            item_sample_index == sample_index);
+    }
+
+    scene_->update();
+}
+
+void MapCanvas::mousePressEvent(
+    QMouseEvent* event) {
+    if (event != nullptr &&
+        event->button() == Qt::LeftButton &&
+        dragMode() == QGraphicsView::NoDrag &&
+        sample_points_visible_) {
+        QGraphicsItem* clicked_item =
+            itemAt(event->pos());
+
+        if (clicked_item != nullptr) {
+            const QVariant index_data =
+                clicked_item->data(
+                    kSampleIndexDataKey);
+
+            if (index_data.isValid()) {
+                const int sample_index =
+                    index_data.toInt();
+
+                SelectSample(sample_index);
+
+                if (sample_selected_callback_) {
+                    sample_selected_callback_(
+                        sample_index);
+                }
+
+                event->accept();
+                return;
+            }
+        }
+    }
+
+    QGraphicsView::mousePressEvent(event);
+}
+
+void MapCanvas::ClearAllLayers() {
+    if (raster_item_ != nullptr) {
+        raster_item_->setPixmap(QPixmap());
+        raster_item_->setTransform(QTransform());
+        raster_item_->setVisible(false);
+    }
+
+    if (study_area_item_ != nullptr) {
+        study_area_item_->setPath(QPainterPath());
+        study_area_item_->setVisible(false);
+    }
+
+    if (sample_points_item_ != nullptr) {
+        const QList<QGraphicsItem*> child_items =
+            sample_points_item_->childItems();
+
+        for (QGraphicsItem* child_item :
+            child_items) {
+            scene_->removeItem(child_item);
+            delete child_item;
+        }
+
+        sample_points_item_->setVisible(false);
+    }
+
+    raster_extent_ = QRectF();
+    study_area_extent_ = QRectF();
+    sample_points_extent_ = QRectF();
+
+    raster_visible_ = true;
+    study_area_visible_ = true;
+    sample_points_visible_ = true;
+
+    active_layer_ =
+        MapLayerType::kClassificationMap;
+
+    fit_mode_ = FitMode::kVisibleLayers;
+    zoom_steps_ = 0;
+    selected_sample_index_ = -1;
+
+    resetTransform();
+    scene_->setSceneRect(QRectF());
+    scene_->update();
+}
+
 void MapCanvas::SetLayerVisible(
     MapLayerType layer_type,
     bool visible) {
@@ -349,7 +683,9 @@ bool MapCanvas::HasLayer(
 
     case MapLayerType::kSamplePoints:
         return sample_points_item_ != nullptr &&
-            !sample_points_item_->childItems().isEmpty();
+            !sample_points_item_->childItems().isEmpty() &&
+            sample_points_extent_.isValid() &&
+            !sample_points_extent_.isEmpty();
     }
 
     return false;
@@ -502,8 +838,7 @@ QRectF MapCanvas::LoadedLayersExtent() const {
     }
 
     if (HasLayer(MapLayerType::kSamplePoints)) {
-        add_extent(
-            sample_points_item_->sceneBoundingRect());
+        add_extent(sample_points_extent_);
     }
 
     return combined_extent;
@@ -538,7 +873,8 @@ QRectF MapCanvas::VisibleLayersExtent() const {
         add_extent(raster_extent_);
     }
 
-    if (LayerVisible(MapLayerType::kStudyArea) &&
+    if (LayerVisible(
+        MapLayerType::kStudyArea) &&
         HasLayer(MapLayerType::kStudyArea)) {
         add_extent(study_area_extent_);
     }
@@ -546,8 +882,7 @@ QRectF MapCanvas::VisibleLayersExtent() const {
     if (LayerVisible(
         MapLayerType::kSamplePoints) &&
         HasLayer(MapLayerType::kSamplePoints)) {
-        add_extent(
-            sample_points_item_->sceneBoundingRect());
+        add_extent(sample_points_extent_);
     }
 
     return combined_extent;
@@ -563,11 +898,7 @@ QRectF MapCanvas::ExtentForLayer(
         return study_area_extent_;
 
     case MapLayerType::kSamplePoints:
-        if (sample_points_item_ != nullptr) {
-            return sample_points_item_->
-                sceneBoundingRect();
-        }
-        break;
+        return sample_points_extent_;
     }
 
     return QRectF();
@@ -661,9 +992,7 @@ void MapCanvas::ApplyCurrentFitMode() {
 
     case FitMode::kSamplePoints:
         if (HasLayer(MapLayerType::kSamplePoints)) {
-            FitToRect(
-                sample_points_item_->
-                sceneBoundingRect());
+            FitToRect(sample_points_extent_);
         }
         return;
     }

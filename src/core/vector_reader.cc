@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <utility>
 
 #include <cpl_conv.h>
 #include <gdal_priv.h>
@@ -30,6 +31,175 @@ QString ExportProjection(const OGRSpatialReference* spatial_reference) {
     const QString projection = QString::fromUtf8(projection_wkt);
     CPLFree(projection_wkt);
     return projection;
+}
+
+OperationResult ConvertRing(
+    const OGRLinearRing* source_ring,
+    MapRing* output_ring) {
+    if (source_ring == nullptr ||
+        output_ring == nullptr) {
+        return OperationResult::Fail(
+            "ROI ring is null");
+    }
+
+    int point_count =
+        source_ring->getNumPoints();
+
+    if (point_count >= 2) {
+        const int last_index =
+            point_count - 1;
+
+        if (source_ring->getX(0) ==
+            source_ring->getX(last_index) &&
+            source_ring->getY(0) ==
+            source_ring->getY(last_index)) {
+            --point_count;
+        }
+    }
+
+    if (point_count < 3) {
+        return OperationResult::Fail(
+            "ROI ring contains fewer than three points");
+    }
+
+    MapRing next_ring;
+    next_ring.points.reserve(point_count);
+
+    for (int index = 0;
+        index < point_count;
+        ++index) {
+        const double x =
+            source_ring->getX(index);
+
+        const double y =
+            source_ring->getY(index);
+
+        if (!std::isfinite(x) ||
+            !std::isfinite(y)) {
+            return OperationResult::Fail(
+                "ROI ring contains a non-finite coordinate");
+        }
+
+        next_ring.points.append(
+            QPointF(x, y));
+    }
+
+    *output_ring = std::move(next_ring);
+    return OperationResult::Ok();
+}
+
+OperationResult AppendPolygon(
+    const OGRPolygon* source_polygon,
+    QVector<MapPolygon>* output_polygons) {
+    if (source_polygon == nullptr ||
+        output_polygons == nullptr) {
+        return OperationResult::Fail(
+            "ROI polygon output is null");
+    }
+
+    MapPolygon next_polygon;
+
+    OperationResult convert_result =
+        ConvertRing(
+            source_polygon->getExteriorRing(),
+            &next_polygon.exterior_ring);
+
+    if (!convert_result.ok) {
+        return convert_result;
+    }
+
+    const int interior_ring_count =
+        source_polygon->getNumInteriorRings();
+
+    next_polygon.interior_rings.reserve(
+        interior_ring_count);
+
+    for (int index = 0;
+        index < interior_ring_count;
+        ++index) {
+        MapRing interior_ring;
+
+        convert_result =
+            ConvertRing(
+                source_polygon->
+                getInteriorRing(index),
+                &interior_ring);
+
+        if (!convert_result.ok) {
+            return convert_result;
+        }
+
+        next_polygon.interior_rings.append(
+            std::move(interior_ring));
+    }
+
+    output_polygons->append(
+        std::move(next_polygon));
+
+    return OperationResult::Ok();
+}
+
+OperationResult AppendGeometry(
+    const OGRGeometry* geometry,
+    QVector<MapPolygon>* output_polygons) {
+    if (geometry == nullptr ||
+        output_polygons == nullptr) {
+        return OperationResult::Fail(
+            "ROI display geometry is null");
+    }
+
+    const OGRwkbGeometryType geometry_type =
+        wkbFlatten(
+            geometry->getGeometryType());
+
+    if (geometry_type == wkbPolygon) {
+        return AppendPolygon(
+            static_cast<const OGRPolygon*>(
+                geometry),
+            output_polygons);
+    }
+
+    if (geometry_type == wkbMultiPolygon) {
+        const auto* multi_polygon =
+            static_cast<
+            const OGRMultiPolygon*>(
+                geometry);
+
+        for (int index = 0;
+            index <
+            multi_polygon->
+            getNumGeometries();
+            ++index) {
+            const OGRGeometry* child_geometry =
+                multi_polygon->
+                getGeometryRef(index);
+
+            if (child_geometry == nullptr ||
+                wkbFlatten(
+                    child_geometry->
+                    getGeometryType()) !=
+                wkbPolygon) {
+                return OperationResult::Fail(
+                    "ROI multipolygon contains an invalid child geometry");
+            }
+
+            const OperationResult append_result =
+                AppendPolygon(
+                    static_cast<
+                    const OGRPolygon*>(
+                        child_geometry),
+                    output_polygons);
+
+            if (!append_result.ok) {
+                return append_result;
+            }
+        }
+
+        return OperationResult::Ok();
+    }
+
+    return OperationResult::Fail(
+        "ROI display geometry is not a polygon");
 }
 
 bool PolygonContainsOrTouches(const OGRPolygon* polygon, const OGRPoint* point) {
@@ -188,23 +358,90 @@ OperationResult VectorReader::OpenRoi(const QString& file_path, const QString& t
     next_info.projection_wkt = output_projection_wkt;
 
     OGREnvelope envelope;
-    next_geometries.front()->getEnvelope(&envelope);
+    next_geometries.front()->getEnvelope(
+        &envelope);
+
     next_info.extent.min_x = envelope.MinX;
     next_info.extent.min_y = envelope.MinY;
     next_info.extent.max_x = envelope.MaxX;
     next_info.extent.max_y = envelope.MaxY;
-    for (std::size_t index = 1; index < next_geometries.size(); ++index) {
-        next_geometries[index]->getEnvelope(&envelope);
-        next_info.extent.min_x = std::min(next_info.extent.min_x, envelope.MinX);
-        next_info.extent.min_y = std::min(next_info.extent.min_y, envelope.MinY);
-        next_info.extent.max_x = std::max(next_info.extent.max_x, envelope.MaxX);
-        next_info.extent.max_y = std::max(next_info.extent.max_y, envelope.MaxY);
+
+    for (std::size_t index = 1;
+        index < next_geometries.size();
+        ++index) {
+        next_geometries[index]->getEnvelope(
+            &envelope);
+
+        next_info.extent.min_x =
+            std::min(
+                next_info.extent.min_x,
+                envelope.MinX);
+
+        next_info.extent.min_y =
+            std::min(
+                next_info.extent.min_y,
+                envelope.MinY);
+
+        next_info.extent.max_x =
+            std::max(
+                next_info.extent.max_x,
+                envelope.MaxX);
+
+        next_info.extent.max_y =
+            std::max(
+                next_info.extent.max_y,
+                envelope.MaxY);
     }
 
+    StudyAreaDisplayData next_display_data;
+
+    for (const OGRGeometry* geometry :
+        next_geometries) {
+        const OperationResult append_result =
+            AppendGeometry(
+                geometry,
+                &next_display_data.polygons);
+
+        if (!append_result.ok) {
+            DestroyGeometries(
+                &next_geometries);
+            GDALClose(dataset);
+            return append_result;
+        }
+    }
+
+    if (next_display_data.polygons.isEmpty()) {
+        DestroyGeometries(
+            &next_geometries);
+        GDALClose(dataset);
+
+        return OperationResult::Fail(
+            "ROI contains no display polygons");
+    }
+
+    next_display_data.extent = {
+        next_info.extent.min_x,
+        next_info.extent.min_y,
+        next_info.extent.max_x,
+        next_info.extent.max_y,
+    };
+
+    next_display_data.coordinate_system =
+        next_info.projection_wkt;
+
     GDALClose(dataset);
-    geometries_ = std::move(next_geometries);
-    info_ = next_info;
-    return OperationResult::Ok("ROI opened successfully");
+
+    geometries_ =
+        std::move(next_geometries);
+
+    info_ =
+        std::move(next_info);
+
+    display_data_ =
+        std::move(next_display_data);
+
+    return OperationResult::Ok(
+        "ROI opened successfully");
 }
 
 OperationResult VectorReader::ReadSamples(
@@ -329,6 +566,8 @@ bool VectorReader::Contains(double x, double y) const {
 void VectorReader::Close() {
     DestroyGeometries(&geometries_);
     info_ = RoiInfo();
+    display_data_ =
+        StudyAreaDisplayData();
 }
 
 bool VectorReader::IsOpen() const {
@@ -337,6 +576,11 @@ bool VectorReader::IsOpen() const {
 
 const RoiInfo& VectorReader::info() const {
     return info_;
+}
+
+const StudyAreaDisplayData&
+VectorReader::display_data() const {
+    return display_data_;
 }
 
 }  // namespace sampling

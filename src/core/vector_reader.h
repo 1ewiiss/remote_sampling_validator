@@ -9,6 +9,7 @@
 #include <QVector>
 
 #include "core_types.h"
+#include "map_display_types.h"
 
 namespace sampling {
 
@@ -45,10 +46,12 @@ public:
 
     bool IsOpen() const;
     const RoiInfo& info() const;
+    const StudyAreaDisplayData& display_data() const;
 
 private:
     std::vector<OGRGeometry*> geometries_;
     RoiInfo info_;
+    StudyAreaDisplayData display_data_;
 };
 
 }  // namespace sampling

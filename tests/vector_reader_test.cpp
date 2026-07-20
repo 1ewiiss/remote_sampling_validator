@@ -247,6 +247,38 @@ int main() {
     ok = ExpectNear(reader.info().extent.max_x, 10.0, "ROI maximum x should match polygon") && ok;
     ok = ExpectNear(reader.info().extent.max_y, 10.0, "ROI maximum y should match polygon") && ok;
 
+    const sampling::StudyAreaDisplayData&
+        display_data =
+        reader.display_data();
+
+    ok = ExpectTrue(
+        !display_data.polygons.isEmpty(),
+        "ROI display polygons should not be empty") &&
+        ok;
+
+    ok = ExpectTrue(
+        !display_data
+        .polygons
+        .first()
+        .exterior_ring
+        .points
+        .isEmpty(),
+        "ROI exterior ring should not be empty") &&
+        ok;
+
+    ok = ExpectTrue(
+        display_data.extent.min_x <
+        display_data.extent.max_x &&
+        display_data.extent.min_y <
+        display_data.extent.max_y,
+        "ROI display extent should be valid") &&
+        ok;
+
+    ok = ExpectTrue(
+        !display_data.coordinate_system.isEmpty(),
+        "ROI display coordinate system should not be empty") &&
+        ok;
+
     reader.Close();
     result = reader.OpenRoi(shapefile_path);
     ok = ExpectTrue(result.ok, result.message.toUtf8().constData()) && ok;

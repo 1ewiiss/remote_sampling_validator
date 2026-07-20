@@ -1,11 +1,16 @@
 #ifndef SRC_UI_MAP_CANVAS_H_
 #define SRC_UI_MAP_CANVAS_H_
 
+#include "src/core/core_types.h"
 #include "src/core/map_display_types.h"
+
+#include <functional>
 
 #include <QtCore/QRectF>
 #include <QtCore/QString>
 #include <QtWidgets/QGraphicsView>
+
+class QMouseEvent;
 
 QT_BEGIN_NAMESPACE
 class QGraphicsItem;
@@ -37,6 +42,22 @@ public:
         const sampling::StudyAreaDisplayData& data,
         QString* error_message = nullptr);
 
+    // 成功时替换原样本点；失败时保留原样本点。
+    bool SetSamplePoints(
+        const QVector<sampling::Sample>& samples,
+        QString* error_message = nullptr);
+
+    using SampleSelectedCallback =
+        std::function<void(int sample_index)>;
+
+    void SetSampleSelectedCallback(
+        SampleSelectedCallback callback);
+
+    void SelectSample(int sample_index);
+
+    // 清空所有业务图层并恢复初始地图状态。
+    void ClearAllLayers();
+
     void SetLayerVisible(
         MapLayerType layer_type,
         bool visible);
@@ -55,6 +76,7 @@ public:
     bool HasLayer(MapLayerType layer_type) const;
 
 protected:
+    void mousePressEvent(QMouseEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
 private:
@@ -115,6 +137,7 @@ private:
 
     QRectF raster_extent_;
     QRectF study_area_extent_;
+    QRectF sample_points_extent_;
 
     bool raster_visible_ = true;
     bool study_area_visible_ = true;
@@ -125,6 +148,9 @@ private:
 
     FitMode fit_mode_ = FitMode::kVisibleLayers;
     int zoom_steps_ = 0;
+
+    int selected_sample_index_ = -1;
+    SampleSelectedCallback sample_selected_callback_;
 };
 
 #endif  // SRC_UI_MAP_CANVAS_H_

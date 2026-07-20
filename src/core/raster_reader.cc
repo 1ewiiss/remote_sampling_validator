@@ -3,197 +3,669 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
+#include <utility>
+#include <vector>
 
 #include <cpl_conv.h>
 #include <gdal_priv.h>
 
+#include <QtGui/QImage>
+
 namespace sampling {
-namespace {
+	namespace {
 
-std::array<double, 2> ApplyGeoTransform(const std::array<double, 6>& geo_transform, double first, double second) {
-    return {
-        geo_transform[0] + first * geo_transform[1] + second * geo_transform[2],
-        geo_transform[3] + first * geo_transform[4] + second * geo_transform[5],
-    };
-}
+		std::array<double, 2> ApplyGeoTransform(const std::array<double, 6>& geo_transform, double first, double second) {
+			return {
+				geo_transform[0] + first * geo_transform[1] + second * geo_transform[2],
+				geo_transform[3] + first * geo_transform[4] + second * geo_transform[5],
+			};
+		}
 
-RasterExtent CalculateExtent(const std::array<double, 6>& geo_transform, int width, int height) {
-    const std::array<std::array<double, 2>, 4> corners = {
-        ApplyGeoTransform(geo_transform, 0.0, 0.0),
-        ApplyGeoTransform(geo_transform, static_cast<double>(width), 0.0),
-        ApplyGeoTransform(geo_transform, 0.0, static_cast<double>(height)),
-        ApplyGeoTransform(geo_transform, static_cast<double>(width), static_cast<double>(height)),
-    };
+		RasterExtent CalculateExtent(const std::array<double, 6>& geo_transform, int width, int height) {
+			const std::array<std::array<double, 2>, 4> corners = {
+				ApplyGeoTransform(geo_transform, 0.0, 0.0),
+				ApplyGeoTransform(geo_transform, static_cast<double>(width), 0.0),
+				ApplyGeoTransform(geo_transform, 0.0, static_cast<double>(height)),
+				ApplyGeoTransform(geo_transform, static_cast<double>(width), static_cast<double>(height)),
+			};
 
-    RasterExtent extent;
-    extent.min_x = extent.max_x = corners[0][0];
-    extent.min_y = extent.max_y = corners[0][1];
+			RasterExtent extent;
+			extent.min_x = extent.max_x = corners[0][0];
+			extent.min_y = extent.max_y = corners[0][1];
 
-    for (const auto& corner : corners) {
-        extent.min_x = std::min(extent.min_x, corner[0]);
-        extent.max_x = std::max(extent.max_x, corner[0]);
-        extent.min_y = std::min(extent.min_y, corner[1]);
-        extent.max_y = std::max(extent.max_y, corner[1]);
-    }
+			for (const auto& corner : corners) {
+				extent.min_x = std::min(extent.min_x, corner[0]);
+				extent.max_x = std::max(extent.max_x, corner[0]);
+				extent.min_y = std::min(extent.min_y, corner[1]);
+				extent.max_y = std::max(extent.max_y, corner[1]);
+			}
 
-    return extent;
-}
+			return extent;
+		}
 
-}  // namespace
+        constexpr int kMaxPreviewSize = 2048;
 
-RasterReader::~RasterReader() {
-    Close();
-}
+        struct PreviewBandData {
+            std::vector<double> values;
+            double minimum = 0.0;
+            double maximum = 0.0;
+            double no_data_value = 0.0;
+            bool has_no_data = false;
+            bool has_valid_value = false;
+        };
 
-OperationResult RasterReader::Open(const QString& file_path) {
-    Close();
+        bool IsValidBandValue(
+            double value,
+            const PreviewBandData& band_data) {
+            if (!std::isfinite(value)) {
+                return false;
+            }
 
-    GDALAllRegister();
-    dataset_ = GDALOpenEx(file_path.toUtf8().constData(), GDAL_OF_RASTER | GDAL_OF_READONLY, nullptr, nullptr, nullptr);
-    if (dataset_ == nullptr) {
-        return OperationResult::Fail("Cannot open raster file: " + file_path);
-    }
+            if (band_data.has_no_data &&
+                value == band_data.no_data_value) {
+                return false;
+            }
 
-    GDALDataset* dataset = static_cast<GDALDataset*>(dataset_);
-    RasterInfo next_info;
-    next_info.file_path = file_path;
-    next_info.width = dataset->GetRasterXSize();
-    next_info.height = dataset->GetRasterYSize();
-    next_info.band_count = dataset->GetRasterCount();
+            return true;
+        }
 
-    if (next_info.width <= 0 || next_info.height <= 0) {
-        Close();
-        return OperationResult::Fail("Raster size is invalid: " + file_path);
-    }
+        OperationResult ReadPreviewBand(
+            GDALDataset* dataset,
+            const RasterInfo& info,
+            int band_number,
+            int preview_width,
+            int preview_height,
+            PreviewBandData* output) {
+            if (dataset == nullptr || output == nullptr) {
+                return OperationResult::Fail(
+                    "Raster preview output is null");
+            }
 
-    if (next_info.band_count <= 0) {
-        Close();
-        return OperationResult::Fail("Raster has no bands: " + file_path);
-    }
+            GDALRasterBand* band =
+                dataset->GetRasterBand(band_number);
 
-    GDALRasterBand* first_band = dataset->GetRasterBand(1);
-    if (first_band == nullptr) {
-        Close();
-        return OperationResult::Fail("Cannot read first raster band: " + file_path);
-    }
+            if (band == nullptr) {
+                return OperationResult::Fail(
+                    QStringLiteral(
+                        "Cannot read raster band %1 for preview")
+                    .arg(band_number));
+            }
 
-    next_info.data_type = first_band->GetRasterDataType();
-    next_info.data_type_name = QString::fromUtf8(GDALGetDataTypeName(next_info.data_type));
+            PreviewBandData next_band;
 
-    const char* projection = dataset->GetProjectionRef();
-    if (projection != nullptr) {
-        next_info.projection_wkt = QString::fromUtf8(projection);
-    }
-    if (next_info.projection_wkt.isEmpty()) {
-        Close();
-        return OperationResult::Fail("Raster has no projection: " + file_path);
-    }
+            int has_no_data = 0;
+            next_band.no_data_value =
+                band->GetNoDataValue(&has_no_data);
+            next_band.has_no_data = has_no_data != 0;
 
-    double raw_geo_transform[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    if (dataset->GetGeoTransform(raw_geo_transform) == CE_None) {
-        std::copy(std::begin(raw_geo_transform), std::end(raw_geo_transform), next_info.geo_transform.begin());
+            const std::size_t pixel_count =
+                static_cast<std::size_t>(preview_width) *
+                static_cast<std::size_t>(preview_height);
+
+            next_band.values.resize(pixel_count);
+
+            const CPLErr read_result = band->RasterIO(
+                GF_Read,
+                0,
+                0,
+                info.width,
+                info.height,
+                next_band.values.data(),
+                preview_width,
+                preview_height,
+                GDT_Float64,
+                0,
+                0,
+                nullptr);
+
+            if (read_result != CE_None) {
+                return OperationResult::Fail(
+                    QStringLiteral(
+                        "Cannot create preview from raster band %1")
+                    .arg(band_number));
+            }
+
+            double minimum =
+                std::numeric_limits<double>::max();
+
+            double maximum =
+                std::numeric_limits<double>::lowest();
+
+            for (double value : next_band.values) {
+                if (!IsValidBandValue(value, next_band)) {
+                    continue;
+                }
+
+                minimum = std::min(minimum, value);
+                maximum = std::max(maximum, value);
+                next_band.has_valid_value = true;
+            }
+
+            if (!next_band.has_valid_value) {
+                return OperationResult::Fail(
+                    QStringLiteral(
+                        "Raster band %1 contains no valid preview values")
+                    .arg(band_number));
+            }
+
+            next_band.minimum = minimum;
+            next_band.maximum = maximum;
+
+            *output = std::move(next_band);
+            return OperationResult::Ok();
+        }
+
+        int StretchToByte(
+            double value,
+            const PreviewBandData& band_data) {
+            if (band_data.maximum <= band_data.minimum) {
+                return 127;
+            }
+
+            const double normalized =
+                (value - band_data.minimum) /
+                (band_data.maximum - band_data.minimum);
+
+            const double limited =
+                std::clamp(normalized, 0.0, 1.0);
+
+            return static_cast<int>(
+                std::lround(limited * 255.0));
+        }
+
+        OperationResult BuildRasterPreview(
+            GDALDataset* dataset,
+            const RasterInfo& info,
+            QImage* preview) {
+            if (dataset == nullptr || preview == nullptr) {
+                return OperationResult::Fail(
+                    "Raster preview output is null");
+            }
+
+            if (info.width <= 0 ||
+                info.height <= 0 ||
+                info.band_count <= 0) {
+                return OperationResult::Fail(
+                    "Raster metadata is invalid for preview");
+            }
+
+            const int maximum_dimension =
+                std::max(info.width, info.height);
+
+            const double preview_scale =
+                std::min(
+                    1.0,
+                    static_cast<double>(kMaxPreviewSize) /
+                    static_cast<double>(maximum_dimension));
+
+            const int preview_width =
+                std::max(
+                    1,
+                    static_cast<int>(
+                        std::lround(
+                            static_cast<double>(info.width) *
+                            preview_scale)));
+
+            const int preview_height =
+                std::max(
+                    1,
+                    static_cast<int>(
+                        std::lround(
+                            static_cast<double>(info.height) *
+                            preview_scale)));
+
+            QImage next_preview(
+                preview_width,
+                preview_height,
+                QImage::Format_ARGB32);
+
+            if (next_preview.isNull()) {
+                return OperationResult::Fail(
+                    "Cannot allocate raster preview image");
+            }
+
+            next_preview.fill(Qt::transparent);
+
+            if (info.band_count >= 3) {
+                PreviewBandData red_band;
+                PreviewBandData green_band;
+                PreviewBandData blue_band;
+
+                OperationResult read_result =
+                    ReadPreviewBand(
+                        dataset,
+                        info,
+                        1,
+                        preview_width,
+                        preview_height,
+                        &red_band);
+
+                if (!read_result.ok) {
+                    return read_result;
+                }
+
+                read_result =
+                    ReadPreviewBand(
+                        dataset,
+                        info,
+                        2,
+                        preview_width,
+                        preview_height,
+                        &green_band);
+
+                if (!read_result.ok) {
+                    return read_result;
+                }
+
+                read_result =
+                    ReadPreviewBand(
+                        dataset,
+                        info,
+                        3,
+                        preview_width,
+                        preview_height,
+                        &blue_band);
+
+                if (!read_result.ok) {
+                    return read_result;
+                }
+
+                for (int row = 0;
+                    row < preview_height;
+                    ++row) {
+                    auto* output_row =
+                        reinterpret_cast<QRgb*>(
+                            next_preview.scanLine(row));
+
+                    for (int column = 0;
+                        column < preview_width;
+                        ++column) {
+                        const std::size_t index =
+                            static_cast<std::size_t>(row) *
+                            static_cast<std::size_t>(
+                                preview_width) +
+                            static_cast<std::size_t>(column);
+
+                        const double red_value =
+                            red_band.values[index];
+
+                        const double green_value =
+                            green_band.values[index];
+
+                        const double blue_value =
+                            blue_band.values[index];
+
+                        if (!IsValidBandValue(
+                            red_value,
+                            red_band) ||
+                            !IsValidBandValue(
+                                green_value,
+                                green_band) ||
+                            !IsValidBandValue(
+                                blue_value,
+                                blue_band)) {
+                            output_row[column] =
+                                qRgba(0, 0, 0, 0);
+                            continue;
+                        }
+
+                        output_row[column] = qRgba(
+                            StretchToByte(
+                                red_value,
+                                red_band),
+                            StretchToByte(
+                                green_value,
+                                green_band),
+                            StretchToByte(
+                                blue_value,
+                                blue_band),
+                            255);
+                    }
+                }
+            }
+            else {
+                PreviewBandData band_data;
+
+                const OperationResult read_result =
+                    ReadPreviewBand(
+                        dataset,
+                        info,
+                        1,
+                        preview_width,
+                        preview_height,
+                        &band_data);
+
+                if (!read_result.ok) {
+                    return read_result;
+                }
+
+                GDALRasterBand* first_band =
+                    dataset->GetRasterBand(1);
+
+                const GDALColorTable* color_table =
+                    first_band == nullptr
+                    ? nullptr
+                    : first_band->GetColorTable();
+
+                for (int row = 0;
+                    row < preview_height;
+                    ++row) {
+                    auto* output_row =
+                        reinterpret_cast<QRgb*>(
+                            next_preview.scanLine(row));
+
+                    for (int column = 0;
+                        column < preview_width;
+                        ++column) {
+                        const std::size_t index =
+                            static_cast<std::size_t>(row) *
+                            static_cast<std::size_t>(
+                                preview_width) +
+                            static_cast<std::size_t>(column);
+
+                        const double value =
+                            band_data.values[index];
+
+                        if (!IsValidBandValue(
+                            value,
+                            band_data)) {
+                            output_row[column] =
+                                qRgba(0, 0, 0, 0);
+                            continue;
+                        }
+
+                        if (color_table != nullptr) {
+                            const int color_index =
+                                static_cast<int>(
+                                    std::lround(value));
+
+                            const GDALColorEntry* color_entry =
+                                color_table->GetColorEntry(
+                                    color_index);
+
+                            if (color_entry != nullptr) {
+                                output_row[column] = qRgba(
+                                    std::clamp(
+                                        static_cast<int>(
+                                            color_entry->c1),
+                                        0,
+                                        255),
+                                    std::clamp(
+                                        static_cast<int>(
+                                            color_entry->c2),
+                                        0,
+                                        255),
+                                    std::clamp(
+                                        static_cast<int>(
+                                            color_entry->c3),
+                                        0,
+                                        255),
+                                    std::clamp(
+                                        static_cast<int>(
+                                            color_entry->c4),
+                                        0,
+                                        255));
+                                continue;
+                            }
+                        }
+
+                        const int gray_value =
+                            StretchToByte(
+                                value,
+                                band_data);
+
+                        output_row[column] =
+                            qRgba(
+                                gray_value,
+                                gray_value,
+                                gray_value,
+                                255);
+                    }
+                }
+            }
+
+            *preview = std::move(next_preview);
+            return OperationResult::Ok();
+        }
+
+	}  // namespace
+
+	RasterReader::~RasterReader() {
+		Close();
+	}
+
+	OperationResult RasterReader::Open(const QString& file_path) {
+		Close();
+
+		GDALAllRegister();
+		dataset_ = GDALOpenEx(file_path.toUtf8().constData(), GDAL_OF_RASTER | GDAL_OF_READONLY, nullptr, nullptr, nullptr);
+		if (dataset_ == nullptr) {
+			return OperationResult::Fail("Cannot open raster file: " + file_path);
+		}
+
+		GDALDataset* dataset = static_cast<GDALDataset*>(dataset_);
+		RasterInfo next_info;
+		next_info.file_path = file_path;
+		next_info.width = dataset->GetRasterXSize();
+		next_info.height = dataset->GetRasterYSize();
+		next_info.band_count = dataset->GetRasterCount();
+
+		if (next_info.width <= 0 || next_info.height <= 0) {
+			Close();
+			return OperationResult::Fail("Raster size is invalid: " + file_path);
+		}
+
+		if (next_info.band_count <= 0) {
+			Close();
+			return OperationResult::Fail("Raster has no bands: " + file_path);
+		}
+
+		GDALRasterBand* first_band = dataset->GetRasterBand(1);
+		if (first_band == nullptr) {
+			Close();
+			return OperationResult::Fail("Cannot read first raster band: " + file_path);
+		}
+
+		next_info.data_type = first_band->GetRasterDataType();
+		next_info.data_type_name = QString::fromUtf8(GDALGetDataTypeName(next_info.data_type));
+
+		const char* projection = dataset->GetProjectionRef();
+		if (projection != nullptr) {
+			next_info.projection_wkt = QString::fromUtf8(projection);
+		}
+		if (next_info.projection_wkt.isEmpty()) {
+			Close();
+			return OperationResult::Fail("Raster has no projection: " + file_path);
+		}
+
+        double raw_geo_transform[6] = {
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        };
+
+        if (dataset->GetGeoTransform(
+            raw_geo_transform) != CE_None) {
+            Close();
+            return OperationResult::Fail(
+                "Raster has no geotransform: " +
+                file_path);
+        }
+
+        std::copy(
+            std::begin(raw_geo_transform),
+            std::end(raw_geo_transform),
+            next_info.geo_transform.begin());
+
         next_info.has_geo_transform = true;
-        next_info.extent = CalculateExtent(next_info.geo_transform, next_info.width, next_info.height);
+
+        next_info.extent =
+            CalculateExtent(
+                next_info.geo_transform,
+                next_info.width,
+                next_info.height);
+
+        RasterDisplayData next_display_data;
+
+        const OperationResult preview_result =
+            BuildRasterPreview(
+                dataset,
+                next_info,
+                &next_display_data.preview);
+
+        if (!preview_result.ok) {
+            Close();
+            return preview_result;
+        }
+
+        next_display_data.extent = {
+            next_info.extent.min_x,
+            next_info.extent.min_y,
+            next_info.extent.max_x,
+            next_info.extent.max_y,
+        };
+
+        next_display_data.coordinate_system =
+            next_info.projection_wkt;
+
+        const double column_scale =
+            static_cast<double>(next_info.width) /
+            static_cast<double>(
+                next_display_data.preview.width());
+
+        const double row_scale =
+            static_cast<double>(next_info.height) /
+            static_cast<double>(
+                next_display_data.preview.height());
+
+        const auto& transform =
+            next_info.geo_transform;
+
+        next_display_data.image_to_map_transform =
+            QTransform(
+                transform[1] * column_scale,
+                transform[4] * column_scale,
+                transform[2] * row_scale,
+                transform[5] * row_scale,
+                transform[0],
+                transform[3]);
+
+        if (!next_display_data
+            .image_to_map_transform
+            .isInvertible()) {
+            Close();
+            return OperationResult::Fail(
+                "Raster image-to-map transform is not invertible");
+        }
+
+        info_ = std::move(next_info);
+        display_data_ =
+            std::move(next_display_data);
+
+        return OperationResult::Ok(
+            "Raster opened successfully");
+	}
+
+    void RasterReader::Close() {
+        if (dataset_ != nullptr) {
+            GDALClose(dataset_);
+            dataset_ = nullptr;
+        }
+
+        info_ = RasterInfo();
+        display_data_ = RasterDisplayData();
     }
 
-    info_ = next_info;
-    return OperationResult::Ok("Raster opened successfully");
-}
+	OperationResult RasterReader::PixelToGeo(double column, double row, double* x, double* y) const {
+		if (dataset_ == nullptr) {
+			return OperationResult::Fail("Raster is not open");
+		}
+		if (!info_.has_geo_transform) {
+			return OperationResult::Fail("Raster has no geotransform");
+		}
+		if (x == nullptr || y == nullptr) {
+			return OperationResult::Fail("Coordinate output is null");
+		}
 
-void RasterReader::Close() {
-    if (dataset_ != nullptr) {
-        GDALClose(dataset_);
-        dataset_ = nullptr;
-    }
-    info_ = RasterInfo();
-}
+		const std::array<double, 2> coordinate = ApplyGeoTransform(info_.geo_transform, column, row);
+		*x = coordinate[0];
+		*y = coordinate[1];
+		return OperationResult::Ok();
+	}
 
-OperationResult RasterReader::PixelToGeo(double column, double row, double* x, double* y) const {
-    if (dataset_ == nullptr) {
-        return OperationResult::Fail("Raster is not open");
-    }
-    if (!info_.has_geo_transform) {
-        return OperationResult::Fail("Raster has no geotransform");
-    }
-    if (x == nullptr || y == nullptr) {
-        return OperationResult::Fail("Coordinate output is null");
-    }
+	OperationResult RasterReader::GeoToPixel(double x, double y, double* column, double* row) const {
+		if (dataset_ == nullptr) {
+			return OperationResult::Fail("Raster is not open");
+		}
+		if (!info_.has_geo_transform) {
+			return OperationResult::Fail("Raster has no geotransform");
+		}
+		if (column == nullptr || row == nullptr) {
+			return OperationResult::Fail("Pixel coordinate output is null");
+		}
 
-    const std::array<double, 2> coordinate = ApplyGeoTransform(info_.geo_transform, column, row);
-    *x = coordinate[0];
-    *y = coordinate[1];
-    return OperationResult::Ok();
-}
+		std::array<double, 6> inverse_geo_transform;
+		if (!GDALInvGeoTransform(info_.geo_transform.data(), inverse_geo_transform.data())) {
+			return OperationResult::Fail("Raster geotransform is not invertible");
+		}
 
-OperationResult RasterReader::GeoToPixel(double x, double y, double* column, double* row) const {
-    if (dataset_ == nullptr) {
-        return OperationResult::Fail("Raster is not open");
-    }
-    if (!info_.has_geo_transform) {
-        return OperationResult::Fail("Raster has no geotransform");
-    }
-    if (column == nullptr || row == nullptr) {
-        return OperationResult::Fail("Pixel coordinate output is null");
-    }
+		const std::array<double, 2> pixel = ApplyGeoTransform(inverse_geo_transform, x, y);
+		*column = pixel[0];
+		*row = pixel[1];
+		return OperationResult::Ok();
+	}
 
-    std::array<double, 6> inverse_geo_transform;
-    if (!GDALInvGeoTransform(info_.geo_transform.data(), inverse_geo_transform.data())) {
-        return OperationResult::Fail("Raster geotransform is not invertible");
+	OperationResult RasterReader::GetValue(double x, double y, int* classified_label) const {
+		if (dataset_ == nullptr) {
+			return OperationResult::Fail("Raster is not open");
+		}
+		if (classified_label == nullptr) {
+			return OperationResult::Fail("Classification value output is null");
+		}
+
+		double column = 0.0;
+		double row = 0.0;
+		const OperationResult coordinate_result = GeoToPixel(x, y, &column, &row);
+		if (!coordinate_result.ok) {
+			return coordinate_result;
+		}
+		if (!std::isfinite(column) || !std::isfinite(row)) {
+			return OperationResult::Fail("Coordinate is not finite");
+		}
+
+		const int pixel_column = static_cast<int>(std::floor(column));
+		const int pixel_row = static_cast<int>(std::floor(row));
+		if (pixel_column < 0 || pixel_column >= info_.width || pixel_row < 0 || pixel_row >= info_.height) {
+			return OperationResult::Fail("Coordinate is outside raster extent");
+		}
+
+		GDALDataset* dataset = static_cast<GDALDataset*>(dataset_);
+		GDALRasterBand* first_band = dataset->GetRasterBand(1);
+		if (first_band == nullptr) {
+			return OperationResult::Fail("Cannot read first raster band");
+		}
+
+		int value = 0;
+		const CPLErr read_result = first_band->RasterIO(
+			GF_Read, pixel_column, pixel_row, 1, 1, &value, 1, 1, GDT_Int32, 0, 0, nullptr);
+		if (read_result != CE_None) {
+			return OperationResult::Fail("Cannot read raster value at coordinate");
+		}
+
+		*classified_label = value;
+		return OperationResult::Ok();
+	}
+
+	bool RasterReader::IsOpen() const {
+		return dataset_ != nullptr;
+	}
+
+	const RasterInfo& RasterReader::info() const {
+		return info_;
+	}
+
+    const RasterDisplayData&
+        RasterReader::display_data() const {
+        return display_data_;
     }
-
-    const std::array<double, 2> pixel = ApplyGeoTransform(inverse_geo_transform, x, y);
-    *column = pixel[0];
-    *row = pixel[1];
-    return OperationResult::Ok();
-}
-
-OperationResult RasterReader::GetValue(double x, double y, int* classified_label) const {
-    if (dataset_ == nullptr) {
-        return OperationResult::Fail("Raster is not open");
-    }
-    if (classified_label == nullptr) {
-        return OperationResult::Fail("Classification value output is null");
-    }
-
-    double column = 0.0;
-    double row = 0.0;
-    const OperationResult coordinate_result = GeoToPixel(x, y, &column, &row);
-    if (!coordinate_result.ok) {
-        return coordinate_result;
-    }
-    if (!std::isfinite(column) || !std::isfinite(row)) {
-        return OperationResult::Fail("Coordinate is not finite");
-    }
-
-    const int pixel_column = static_cast<int>(std::floor(column));
-    const int pixel_row = static_cast<int>(std::floor(row));
-    if (pixel_column < 0 || pixel_column >= info_.width || pixel_row < 0 || pixel_row >= info_.height) {
-        return OperationResult::Fail("Coordinate is outside raster extent");
-    }
-
-    GDALDataset* dataset = static_cast<GDALDataset*>(dataset_);
-    GDALRasterBand* first_band = dataset->GetRasterBand(1);
-    if (first_band == nullptr) {
-        return OperationResult::Fail("Cannot read first raster band");
-    }
-
-    int value = 0;
-    const CPLErr read_result = first_band->RasterIO(
-        GF_Read, pixel_column, pixel_row, 1, 1, &value, 1, 1, GDT_Int32, 0, 0, nullptr);
-    if (read_result != CE_None) {
-        return OperationResult::Fail("Cannot read raster value at coordinate");
-    }
-
-    *classified_label = value;
-    return OperationResult::Ok();
-}
-
-bool RasterReader::IsOpen() const {
-    return dataset_ != nullptr;
-}
-
-const RasterInfo& RasterReader::info() const {
-    return info_;
-}
 
 }  // namespace sampling

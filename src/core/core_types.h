@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QMap>
 #include <QString>
+#include <QtGlobal>
 #include <QVector>
 
 namespace sampling {
@@ -39,6 +40,50 @@ struct OperationResult {
     static OperationResult Fail(const QString& message);
 };
 
+enum class StratificationSource {
+    kClassificationMap,
+    kExternalLayer,
+};
+
+enum class AllocationMethod {
+    kProportional,
+    kEqual,
+};
+
+// B 返回给 A 的只读分层预览。
+// A 只能显示，不能修改 planned_sample_count。
+struct StratumPlanRow {
+    QString stratum_id;
+    QString statistic;
+    int planned_sample_count = 0;
+};
+
+// A 负责采集和校验这些值，B 只读取，不修改界面控件。
+struct SamplingParameters {
+    // 简单随机和分层随机共用。
+    int sample_count = 0;
+    quint32 random_seed = 0;
+
+    // 系统抽样。
+    double x_spacing = 0.0;
+    double y_spacing = 0.0;
+    bool use_random_start_offset = false;
+
+    // 分层随机抽样。
+    StratificationSource stratification_source =
+        StratificationSource::kClassificationMap;
+    QString stratification_layer_path;
+    QString stratification_field;
+    AllocationMethod allocation_method =
+        AllocationMethod::kProportional;
+
+    // 整群抽样。
+    QString cluster_layer_path;
+    QString cluster_id_field;
+    int cluster_count = 0;
+    int samples_per_cluster = 0;
+};
+
 struct Sample {
     int sample_id = 0;
     double x = 0.0;
@@ -50,6 +95,17 @@ struct Sample {
     QString cluster_id;
     ReviewStatus review_status = ReviewStatus::kPending;
     QualityLevel quality_level = QualityLevel::kC;
+    QString note;
+};
+
+struct ReviewRecord {
+    int sample_id = 0;
+    int old_label = -1;
+    int new_label = -1;
+    ReviewStatus review_status = ReviewStatus::kPending;
+    QualityLevel quality_level = QualityLevel::kC;
+    QString reviewer;
+    QDateTime review_time;
     QString note;
 };
 
