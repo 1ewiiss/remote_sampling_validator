@@ -37,3 +37,7 @@ ui_*.h
 
 # vcpkg manifest dependencies
 vcpkg_installed/
+# Local Visual Studio project configuration
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
