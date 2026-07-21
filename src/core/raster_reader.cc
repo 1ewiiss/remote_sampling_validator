@@ -435,6 +435,28 @@ namespace sampling {
 		Close();
 	}
 
+    RasterReader::RasterReader(RasterReader&& other) noexcept
+        : dataset_(other.dataset_),
+          info_(std::move(other.info_)),
+          display_data_(std::move(other.display_data_)) {
+        other.dataset_ = nullptr;
+        other.info_ = RasterInfo();
+        other.display_data_ = RasterDisplayData();
+    }
+
+    RasterReader& RasterReader::operator=(RasterReader&& other) noexcept {
+        if (this != &other) {
+            Close();
+            dataset_ = other.dataset_;
+            info_ = std::move(other.info_);
+            display_data_ = std::move(other.display_data_);
+            other.dataset_ = nullptr;
+            other.info_ = RasterInfo();
+            other.display_data_ = RasterDisplayData();
+        }
+        return *this;
+    }
+
 	OperationResult RasterReader::Open(const QString& file_path) {
 		Close();
 
@@ -634,9 +656,30 @@ namespace sampling {
 
 		const int pixel_column = static_cast<int>(std::floor(column));
 		const int pixel_row = static_cast<int>(std::floor(row));
-		if (pixel_column < 0 || pixel_column >= info_.width || pixel_row < 0 || pixel_row >= info_.height) {
-			return OperationResult::Fail("Coordinate is outside raster extent");
-		}
+		return GetPixelValue(pixel_column, pixel_row, classified_label);
+	}
+
+    OperationResult RasterReader::GetPixelValue(
+        int column,
+        int row,
+        int* classified_label) const {
+        return GetPixelValue(column, row, classified_label, nullptr);
+    }
+
+    OperationResult RasterReader::GetPixelValue(
+        int column,
+        int row,
+        int* classified_label,
+        bool* is_no_data) const {
+        if (dataset_ == nullptr) {
+            return OperationResult::Fail("Raster is not open");
+        }
+        if (classified_label == nullptr) {
+            return OperationResult::Fail("Classification value output is null");
+        }
+        if (column < 0 || column >= info_.width || row < 0 || row >= info_.height) {
+            return OperationResult::Fail("Pixel coordinate is outside raster extent");
+        }
 
 		GDALDataset* dataset = static_cast<GDALDataset*>(dataset_);
 		GDALRasterBand* first_band = dataset->GetRasterBand(1);
@@ -646,10 +689,38 @@ namespace sampling {
 
 		int value = 0;
 		const CPLErr read_result = first_band->RasterIO(
-			GF_Read, pixel_column, pixel_row, 1, 1, &value, 1, 1, GDT_Int32, 0, 0, nullptr);
+			GF_Read, column, row, 1, 1, &value, 1, 1, GDT_Int32, 0, 0, nullptr);
 		if (read_result != CE_None) {
-			return OperationResult::Fail("Cannot read raster value at coordinate");
+			return OperationResult::Fail("Cannot read raster pixel value");
 		}
+
+        if (is_no_data != nullptr) {
+            int has_no_data = 0;
+            const double no_data_value = first_band->GetNoDataValue(&has_no_data);
+            bool pixel_is_no_data = false;
+            if (has_no_data != 0) {
+                const bool integer_no_data = std::isfinite(no_data_value)
+                                             && std::floor(no_data_value) == no_data_value
+                                             && no_data_value >= std::numeric_limits<int>::min()
+                                             && no_data_value <= std::numeric_limits<int>::max();
+                if (integer_no_data) {
+                    pixel_is_no_data = value == static_cast<int>(no_data_value);
+                } else {
+                    double raw_value = 0.0;
+                    const CPLErr raw_read_result = first_band->RasterIO(
+                        GF_Read, column, row, 1, 1, &raw_value, 1, 1,
+                        GDT_Float64, 0, 0, nullptr);
+                    if (raw_read_result != CE_None) {
+                        return OperationResult::Fail(
+                            "Cannot read raster pixel for NoData detection");
+                    }
+                    pixel_is_no_data = std::isnan(no_data_value)
+                                           ? std::isnan(raw_value)
+                                           : raw_value == no_data_value;
+                }
+            }
+            *is_no_data = pixel_is_no_data;
+        }
 
 		*classified_label = value;
 		return OperationResult::Ok();
