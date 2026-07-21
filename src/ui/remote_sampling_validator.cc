@@ -6243,13 +6243,18 @@ RequestAvailableClusterCountFromStudentB(
 	const QString& file_path,
 	const QString& field_name,
 	int* available_cluster_count) const {
-	Q_UNUSED(file_path);
-	Q_UNUSED(field_name);
-	Q_UNUSED(available_cluster_count);
+	if (raster_reader_ == nullptr ||
+		!raster_reader_->IsOpen()) {
+		return sampling::OperationResult::Fail(
+			tr("请先成功加载分类图。"));
+	}
 
-	return sampling::OperationResult::Fail(
-		tr("同学 B 的可用群统计接口尚未实现。"
-			"A 不会自行统计或选择群。"));
+	return sampling::SamplingFactory::
+		CountAvailableClusters(
+			file_path,
+			field_name,
+			raster_reader_->info().projection_wkt,
+			available_cluster_count);
 }
 
 sampling::OperationResult RemoteSamplingValidator::

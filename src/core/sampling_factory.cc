@@ -1,5 +1,7 @@
 #include "sampling_factory.h"
 
+#include "cluster_layer.h"
+#include "cluster_sampling.h"
 #include "raster_reader.h"
 #include "simple_random_sampling.h"
 #include "strata_layer.h"
@@ -74,6 +76,24 @@ OperationResult BuildStratifiedConfiguration(
 }
 
 }  // namespace
+
+OperationResult SamplingFactory::CountAvailableClusters(
+    const QString& file_path,
+    const QString& id_field,
+    const QString& target_projection_wkt,
+    int* available_cluster_count) {
+    if (available_cluster_count == nullptr) {
+        return OperationResult::Fail("Available cluster count output is null");
+    }
+    ClusterLayer cluster_layer;
+    const OperationResult result = cluster_layer.Open(
+        file_path, id_field, target_projection_wkt);
+    if (!result.ok) {
+        return result;
+    }
+    *available_cluster_count = cluster_layer.ClusterCount();
+    return OperationResult::Ok("Available clusters counted successfully");
+}
 
 OperationResult SamplingFactory::BuildStratumPlan(
     const RasterReader* raster_reader,
@@ -163,7 +183,24 @@ OperationResult SamplingFactory::Generate(
     }
 
     if (method == SamplingMethod::kCluster) {
-        return OperationResult::Fail("Cluster sampling is scheduled for day 11");
+        if (raster_reader == nullptr || !raster_reader->IsOpen()) {
+            return OperationResult::Fail("Classification raster is not open");
+        }
+        ClusterLayer cluster_layer;
+        const OperationResult open_result = cluster_layer.Open(
+            parameters.cluster_layer_path,
+            parameters.cluster_id_field,
+            raster_reader->info().projection_wkt);
+        if (!open_result.ok) {
+            return open_result;
+        }
+        ClusterSamplingParameters configured_parameters;
+        configured_parameters.cluster_count = parameters.cluster_count;
+        configured_parameters.samples_per_cluster = parameters.samples_per_cluster;
+        configured_parameters.random_seed = parameters.random_seed;
+        ClusterSampling algorithm(
+            raster_reader, roi_reader, &cluster_layer, configured_parameters);
+        return algorithm.Generate(samples);
     }
     return OperationResult::Fail("Sampling method is invalid");
 }

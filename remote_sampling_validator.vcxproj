@@ -142,6 +142,18 @@
     <ClCompile Include="src\app\main.cc" />
     <ClCompile Include="src\ui\map_canvas.cc" />
     <ClCompile Include="src\ui\remote_sampling_validator.cc" />
+    <ClCompile Include="src\core\batch_sampler.cc">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="src\core\cluster_layer.cc">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="src\core\cluster_sampling.cc">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="src\core\core_types.cc">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">NotUsing</PrecompiledHeader>
@@ -196,6 +208,9 @@
     </ClCompile>
     <None Include="src\resources\remote_sampling_validator.ico" />
     <ResourceCompile Include="src\resources\remote_sampling_validator.rc" />
+    <ClInclude Include="src\core\batch_sampler.h" />
+    <ClInclude Include="src\core\cluster_layer.h" />
+    <ClInclude Include="src\core\cluster_sampling.h" />
     <ClInclude Include="src\core\core_types.h" />
     <ClInclude Include="src\core\data_service.h" />
     <ClInclude Include="src\core\environment_checker.h" />

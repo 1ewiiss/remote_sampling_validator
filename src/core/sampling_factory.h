@@ -10,6 +10,12 @@ class VectorReader;
 
 class SamplingFactory {
 public:
+    static OperationResult CountAvailableClusters(
+        const QString& file_path,
+        const QString& id_field,
+        const QString& target_projection_wkt,
+        int* available_cluster_count);
+
     static OperationResult BuildStratumPlan(
         const RasterReader* raster_reader,
         const VectorReader* roi_reader,

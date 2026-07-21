@@ -12,4 +12,5 @@
   <Project Path="tests\systematic_sampling_test.vcxproj" Id="4a4a8fe2-beb3-432d-b96d-fefa7382b2a8" />
   <Project Path="tests\strata_layer_test.vcxproj" Id="ff493674-923b-4d56-8fa0-44dae0c90433" />
   <Project Path="tests\stratified_sampling_test.vcxproj" Id="388cb4d0-53a0-4582-a10a-c7ec683ccad0" />
+  <Project Path="tests\cluster_sampling_test.vcxproj" Id="afe3c89f-75e7-4c96-b6bb-2ea456716971" />
 </Solution>

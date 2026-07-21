@@ -24,6 +24,9 @@ SOURCES += \
     src/app/main.cc \
     src/ui/remote_sampling_validator.cc \
     src/ui/map_canvas.cc \
+    src/core/batch_sampler.cc \
+    src/core/cluster_layer.cc \
+    src/core/cluster_sampling.cc \
     src/core/core_types.cc \
     src/core/data_service.cc \
     src/core/environment_checker.cc \
@@ -42,6 +45,9 @@ HEADERS += \
     src/ui/remote_sampling_validator.h \
     src/ui/map_canvas.h \
     stdafx.h \
+    src/core/batch_sampler.h \
+    src/core/cluster_layer.h \
+    src/core/cluster_sampling.h \
     src/core/core_types.h \
     src/core/data_service.h \
     src/core/environment_checker.h \
