@@ -176,6 +176,7 @@ private:
 	void HandleAddClassificationMap();
 	void HandleAddStudyArea();
 	void HandleImportSamplePoints();
+	void HandleExportSamplePoints();
 	void HandleStudyAreaLoadRequested(
 		const QString& file_path);
 	void CheckCoreEnvironment();
@@ -293,6 +294,7 @@ private:
 	QAction* add_classification_map_action_ = nullptr;
 	QAction* add_study_area_action_ = nullptr;
 	QAction* import_sample_points_action_ = nullptr;
+	QAction* export_sample_points_action_ = nullptr;
 	QAction* zoom_in_action_ = nullptr;
 	QAction* zoom_out_action_ = nullptr;
 	QAction* pan_action_ = nullptr;

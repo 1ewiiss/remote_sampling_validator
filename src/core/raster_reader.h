@@ -38,12 +38,20 @@ public:
 
     RasterReader(const RasterReader&) = delete;
     RasterReader& operator=(const RasterReader&) = delete;
+    RasterReader(RasterReader&& other) noexcept;
+    RasterReader& operator=(RasterReader&& other) noexcept;
 
     OperationResult Open(const QString& file_path);
     void Close();
 
     OperationResult PixelToGeo(double column, double row, double* x, double* y) const;
     OperationResult GeoToPixel(double x, double y, double* column, double* row) const;
+    OperationResult GetPixelValue(int column, int row, int* classified_label) const;
+    OperationResult GetPixelValue(
+        int column,
+        int row,
+        int* classified_label,
+        bool* is_no_data) const;
     OperationResult GetValue(double x, double y, int* classified_label) const;
 
     bool IsOpen() const;

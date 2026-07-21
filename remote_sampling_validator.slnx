@@ -5,4 +5,12 @@
   <Project Path="remote_sampling_validator.vcxproj" Id="0793a31e-471d-4064-84ef-ed77118f21dc" />
   <Project Path="tests\raster_reader_test.vcxproj" Id="b8e2c755-d6cb-46e5-aedb-5c4e62d8cf70" />
   <Project Path="tests\vector_reader_test.vcxproj" Id="f0cfbc77-ec8f-4e29-ab0e-c3aeaf7a824e" />
+  <Project Path="tests\sample_io_test.vcxproj" Id="6b828b12-0ead-4b24-93d5-82cd74cc1501" />
+  <Project Path="tests\project_file_test.vcxproj" Id="7e17db61-64e3-4aa1-a989-27fcbc3592c6" />
+  <Project Path="tests\data_service_test.vcxproj" Id="9a278972-87af-448f-9b78-b109694efaf5" />
+  <Project Path="tests\simple_random_sampling_test.vcxproj" Id="adbd146f-8e73-453a-88e1-eb475d5eb968" />
+  <Project Path="tests\systematic_sampling_test.vcxproj" Id="4a4a8fe2-beb3-432d-b96d-fefa7382b2a8" />
+  <Project Path="tests\strata_layer_test.vcxproj" Id="ff493674-923b-4d56-8fa0-44dae0c90433" />
+  <Project Path="tests\stratified_sampling_test.vcxproj" Id="388cb4d0-53a0-4582-a10a-c7ec683ccad0" />
+  <Project Path="tests\cluster_sampling_test.vcxproj" Id="afe3c89f-75e7-4c96-b6bb-2ea456716971" />
 </Solution>

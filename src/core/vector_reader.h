@@ -6,6 +6,7 @@
 #include <ogrsf_frmts.h>
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include "core_types.h"
@@ -35,12 +36,17 @@ public:
 
     VectorReader(const VectorReader&) = delete;
     VectorReader& operator=(const VectorReader&) = delete;
+    VectorReader(VectorReader&& other) noexcept;
+    VectorReader& operator=(VectorReader&& other) noexcept;
 
     OperationResult OpenRoi(const QString& file_path, const QString& target_projection_wkt = QString());
     OperationResult ReadSamples(
         const QString& file_path,
         QVector<Sample>* samples,
         const QString& target_projection_wkt = QString()) const;
+    static OperationResult ReadFieldNames(
+        const QString& file_path,
+        QStringList* field_names);
     bool Contains(double x, double y) const;
     void Close();
 

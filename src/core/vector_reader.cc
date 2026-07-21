@@ -265,6 +265,61 @@ VectorReader::~VectorReader() {
     Close();
 }
 
+VectorReader::VectorReader(VectorReader&& other) noexcept
+    : geometries_(std::move(other.geometries_)),
+      info_(std::move(other.info_)),
+      display_data_(std::move(other.display_data_)) {
+    other.geometries_.clear();
+    other.info_ = RoiInfo();
+    other.display_data_ = StudyAreaDisplayData();
+}
+
+VectorReader& VectorReader::operator=(VectorReader&& other) noexcept {
+    if (this != &other) {
+        Close();
+        geometries_ = std::move(other.geometries_);
+        info_ = std::move(other.info_);
+        display_data_ = std::move(other.display_data_);
+        other.geometries_.clear();
+        other.info_ = RoiInfo();
+        other.display_data_ = StudyAreaDisplayData();
+    }
+    return *this;
+}
+
+OperationResult VectorReader::ReadFieldNames(
+    const QString& file_path,
+    QStringList* field_names) {
+    if (field_names == nullptr) {
+        return OperationResult::Fail("Vector field output is null");
+    }
+
+    GDALAllRegister();
+    GDALDataset* dataset = static_cast<GDALDataset*>(GDALOpenEx(
+        file_path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_READONLY,
+        nullptr, nullptr, nullptr));
+    if (dataset == nullptr) {
+        return OperationResult::Fail("Cannot open vector file: " + file_path);
+    }
+    OGRLayer* layer = dataset->GetLayer(0);
+    if (layer == nullptr) {
+        GDALClose(dataset);
+        return OperationResult::Fail("Vector file has no readable layer: " + file_path);
+    }
+
+    QStringList next_field_names;
+    const OGRFeatureDefn* definition = layer->GetLayerDefn();
+    for (int index = 0; index < definition->GetFieldCount(); ++index) {
+        const OGRFieldDefn* field = definition->GetFieldDefn(index);
+        if (field != nullptr) {
+            next_field_names.push_back(QString::fromUtf8(field->GetNameRef()));
+        }
+    }
+    GDALClose(dataset);
+    *field_names = std::move(next_field_names);
+    return OperationResult::Ok("Vector fields read successfully");
+}
+
 OperationResult VectorReader::OpenRoi(const QString& file_path, const QString& target_projection_wkt) {
     Close();
 

@@ -1,7 +1,10 @@
 #include "stdafx.h"
 
 #include "src/ui/remote_sampling_validator.h"
+#include "src/core/project_file.h"
 #include "src/core/raster_reader.h"
+#include "src/core/sample_io.h"
+#include "src/core/sampling_factory.h"
 #include "src/core/vector_reader.h"
 #include "src/core/core_types.h"
 #include "src/core/environment_checker.h"
@@ -13,11 +16,7 @@
 #include <limits>
 #include <cmath>
 
-#include <QtCore/QFile>
-#include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
-#include <QtCore/QJsonParseError>
-#include <QtCore/QSaveFile>
 #include <QtCore/QString>
 #include <QtGui/QCloseEvent>
 #include <QtGui/QKeySequence>
@@ -1391,51 +1390,20 @@ SaveTaskToFile(
 			QStringLiteral(".json");
 	}
 
-	QSaveFile output_file(
-		normalized_path);
+	const sampling::OperationResult save_result =
+		sampling::ProjectFile::SaveJsonObject(
+			TaskStateToJson(task_state_),
+			normalized_path);
 
-	if (!output_file.open(
-		QIODevice::WriteOnly)) {
+	if (!save_result.ok) {
 		QMessageBox::critical(
 			this,
 			tr("保存工程失败"),
-			tr("无法写入工程文件：\n%1\n\n原因：%2")
+			tr("无法保存工程文件：\n%1\n\n原因：%2")
 			.arg(
 				QDir::toNativeSeparators(
 					normalized_path),
-				output_file.errorString()));
-		return false;
-	}
-
-	const QJsonDocument document(
-		TaskStateToJson(task_state_));
-
-	const QByteArray json_data =
-		document.toJson(
-			QJsonDocument::Indented);
-
-	if (output_file.write(json_data) !=
-		json_data.size()) {
-		QMessageBox::critical(
-			this,
-			tr("保存工程失败"),
-			tr("工程文件写入不完整：\n%1")
-			.arg(
-				QDir::toNativeSeparators(
-					normalized_path)));
-		output_file.cancelWriting();
-		return false;
-	}
-
-	if (!output_file.commit()) {
-		QMessageBox::critical(
-			this,
-			tr("保存工程失败"),
-			tr("无法提交工程文件：\n%1\n\n原因：%2")
-			.arg(
-				QDir::toNativeSeparators(
-					normalized_path),
-				output_file.errorString()));
+				save_result.message));
 		return false;
 	}
 
@@ -1643,48 +1611,21 @@ ReadTaskFile(
 		return false;
 	}
 
-	QFile input_file(file_path);
+	QJsonObject root;
+	const sampling::OperationResult load_result =
+		sampling::ProjectFile::LoadJsonObject(
+			file_path,
+			&root);
 
-	if (!input_file.open(
-		QIODevice::ReadOnly)) {
+	if (!load_result.ok) {
 		SetTaskParseError(
 			error_message,
-			tr("无法打开工程文件：%1")
-			.arg(
-				input_file.errorString()));
-		return false;
-	}
-
-	const QByteArray json_data =
-		input_file.readAll();
-
-	QJsonParseError parse_error;
-
-	const QJsonDocument document =
-		QJsonDocument::fromJson(
-			json_data,
-			&parse_error);
-
-	if (parse_error.error !=
-		QJsonParseError::NoError) {
-		SetTaskParseError(
-			error_message,
-			tr("JSON 格式错误：%1")
-			.arg(
-				parse_error
-				.errorString()));
-		return false;
-	}
-
-	if (!document.isObject()) {
-		SetTaskParseError(
-			error_message,
-			tr("工程文件根节点必须是 JSON 对象。"));
+			load_result.message);
 		return false;
 	}
 
 	return TaskStateFromJson(
-		document.object(),
+		root,
 		state,
 		error_message);
 }
@@ -1996,6 +1937,12 @@ ResetTaskUi() {
 	if (fit_study_area_action_ !=
 		nullptr) {
 		fit_study_area_action_->
+			setEnabled(false);
+	}
+
+	if (export_sample_points_action_ !=
+		nullptr) {
+		export_sample_points_action_->
 			setEnabled(false);
 	}
 
@@ -2809,8 +2756,9 @@ HandleImportSamplePoints() {
 			this,
 			tr("导入样本点"),
 			initial_directory,
-			tr("点矢量文件 "
-				"(*.shp *.geojson *.json *.gpkg);;"
+			tr("样本文件 "
+				"(*.csv *.shp *.geojson *.json *.gpkg);;"
+				"CSV (*.csv);;"
 				"ESRI Shapefile (*.shp);;"
 				"GeoJSON (*.geojson *.json);;"
 				"GeoPackage (*.gpkg);;"
@@ -2826,6 +2774,94 @@ HandleImportSamplePoints() {
 	}
 
 	LoadSamplePoints(file_path);
+}
+
+void RemoteSamplingValidator::
+HandleExportSamplePoints() {
+	if (task_state_.samples.isEmpty()) {
+		QMessageBox::warning(
+			this,
+			tr("无法导出样本"),
+			tr("当前没有可导出的样本。"));
+		return;
+	}
+
+	if (!MaybeResolveUnsavedReview()) {
+		return;
+	}
+
+	QString initial_directory;
+
+	if (!task_state_.sample_path.isEmpty()) {
+		initial_directory =
+			QFileInfo(task_state_.sample_path)
+			.absolutePath();
+	}
+	else if (!current_project_path_.isEmpty()) {
+		initial_directory =
+			QFileInfo(current_project_path_)
+			.absolutePath();
+	}
+
+	QString file_path =
+		QFileDialog::getSaveFileName(
+			this,
+			tr("导出样本 CSV"),
+			initial_directory,
+			tr("CSV (*.csv)"));
+
+	if (file_path.isEmpty()) {
+		return;
+	}
+
+	if (!file_path.endsWith(
+		QStringLiteral(".csv"),
+		Qt::CaseInsensitive)) {
+		file_path += QStringLiteral(".csv");
+	}
+
+	const QString absolute_path =
+		QFileInfo(file_path)
+		.absoluteFilePath();
+
+	const sampling::OperationResult result =
+		sampling::SampleIo::ExportCsv(
+			task_state_.samples,
+			absolute_path);
+
+	if (!result.ok) {
+		QMessageBox::critical(
+			this,
+			tr("样本导出失败"),
+			result.message);
+
+		AppendLog(
+			tr("[样本][错误] 导出失败：%1")
+			.arg(result.message));
+
+		statusBar()->showMessage(
+			tr("样本导出失败"),
+			5000);
+		return;
+	}
+
+	task_state_.sample_path =
+		absolute_path;
+
+	UpdateSampleLayerNode();
+	MarkDirty();
+
+	AppendLog(
+		tr("[样本] CSV 导出成功：%1；样本总数：%2")
+		.arg(
+			QDir::toNativeSeparators(
+				absolute_path))
+		.arg(task_state_.samples.size()));
+
+	statusBar()->showMessage(
+		tr("样本 CSV 导出成功，共 %1 个")
+		.arg(task_state_.samples.size()),
+		5000);
 }
 
 bool RemoteSamplingValidator::
@@ -2849,35 +2885,47 @@ LoadSamplePoints(
 		return false;
 	}
 
-	const QString target_projection_wkt =
-		raster_reader_->info()
-		.projection_wkt;
-
-	if (target_projection_wkt
-		.trimmed()
-		.isEmpty()) {
-		ShowSamplePointsError(
-			file_path,
-			tr("分类图没有有效坐标系，"
-				"无法确定样本点的目标坐标系。"));
-		return false;
-	}
-
 	const QString absolute_path =
 		QFileInfo(file_path)
 		.absoluteFilePath();
 
 	// 必须使用临时列表，失败时不能覆盖旧样本。
 	QVector<sampling::Sample> next_samples;
+	sampling::OperationResult read_result;
 
-	sampling::VectorReader sample_reader;
-
-	const sampling::OperationResult
+	if (QFileInfo(absolute_path)
+		.suffix()
+		.compare(
+			QStringLiteral("csv"),
+			Qt::CaseInsensitive) == 0) {
 		read_result =
-		sample_reader.ReadSamples(
-			absolute_path,
-			&next_samples,
-			target_projection_wkt);
+			sampling::SampleIo::ImportCsv(
+				absolute_path,
+				&next_samples);
+	}
+	else {
+		const QString target_projection_wkt =
+			raster_reader_->info()
+			.projection_wkt;
+
+		if (target_projection_wkt
+			.trimmed()
+			.isEmpty()) {
+			ShowSamplePointsError(
+				file_path,
+				tr("分类图没有有效坐标系，"
+					"无法确定样本点的目标坐标系。"));
+			return false;
+		}
+
+		sampling::VectorReader sample_reader;
+
+		read_result =
+			sample_reader.ReadSamples(
+				absolute_path,
+				&next_samples,
+				target_projection_wkt);
+	}
 
 	if (!read_result.ok) {
 		ShowSamplePointsError(
@@ -3150,6 +3198,11 @@ UpdateSampleLayerNode() {
 
 void RemoteSamplingValidator::
 RefreshSampleViews() {
+	if (export_sample_points_action_ != nullptr) {
+		export_sample_points_action_->setEnabled(
+			!task_state_.samples.isEmpty());
+	}
+
 	if (map_canvas_ == nullptr) {
 		return;
 	}
@@ -3932,6 +3985,11 @@ void RemoteSamplingValidator::CreateActions() {
 		create_action(
 			"action_import_sample_points",
 			tr("导入样本点"));
+	export_sample_points_action_ =
+		create_action(
+			"action_export_sample_points",
+			tr("导出样本 CSV"));
+	export_sample_points_action_->setEnabled(false);
 
 	zoom_in_action_ =
 		create_action(
@@ -4014,6 +4072,12 @@ void RemoteSamplingValidator::CreateActions() {
 		this,
 		&RemoteSamplingValidator::
 		HandleImportSamplePoints);
+	connect(
+		export_sample_points_action_,
+		&QAction::triggered,
+		this,
+		&RemoteSamplingValidator::
+		HandleExportSamplePoints);
 	connect(about_action_, &QAction::triggered,
 		this, &RemoteSamplingValidator::ShowAboutDialog);
 }
@@ -6158,24 +6222,20 @@ sampling::OperationResult RemoteSamplingValidator::
 RequestVectorFieldsFromStudentB(
 	const QString& file_path,
 	QStringList* fields) const {
-	Q_UNUSED(file_path);
-	Q_UNUSED(fields);
-
-	return sampling::OperationResult::Fail(
-		tr("同学 B 的矢量字段枚举接口尚未实现。"
-			"当前没有读取或修改任何抽样数据。"));
+	return sampling::VectorReader::ReadFieldNames(
+		file_path,
+		fields);
 }
 
 sampling::OperationResult RemoteSamplingValidator::
 RequestStratumPlanFromStudentB(
 	const sampling::SamplingParameters& parameters,
 	QVector<sampling::StratumPlanRow>* plan) const {
-	Q_UNUSED(parameters);
-	Q_UNUSED(plan);
-
-	return sampling::OperationResult::Fail(
-		tr("同学 B 的分层统计和样本分配接口尚未实现。"
-			"A 不会自行计算各层计划样本数。"));
+	return sampling::SamplingFactory::BuildStratumPlan(
+		raster_reader_.get(),
+		vector_reader_.get(),
+		parameters,
+		plan);
 }
 
 sampling::OperationResult RemoteSamplingValidator::
@@ -6183,13 +6243,18 @@ RequestAvailableClusterCountFromStudentB(
 	const QString& file_path,
 	const QString& field_name,
 	int* available_cluster_count) const {
-	Q_UNUSED(file_path);
-	Q_UNUSED(field_name);
-	Q_UNUSED(available_cluster_count);
+	if (raster_reader_ == nullptr ||
+		!raster_reader_->IsOpen()) {
+		return sampling::OperationResult::Fail(
+			tr("请先成功加载分类图。"));
+	}
 
-	return sampling::OperationResult::Fail(
-		tr("同学 B 的可用群统计接口尚未实现。"
-			"A 不会自行统计或选择群。"));
+	return sampling::SamplingFactory::
+		CountAvailableClusters(
+			file_path,
+			field_name,
+			raster_reader_->info().projection_wkt,
+			available_cluster_count);
 }
 
 sampling::OperationResult RemoteSamplingValidator::
@@ -6197,14 +6262,15 @@ RequestSamplesFromStudentB(
 	sampling::SamplingMethod method,
 	const sampling::SamplingParameters& parameters,
 	QVector<sampling::Sample>* samples) const {
-	Q_UNUSED(method);
-	Q_UNUSED(parameters);
-	Q_UNUSED(samples);
-
-	// B 第 8～12 天接口交付后，只替换这个函数体。
-	return sampling::OperationResult::Fail(
-		tr("同学 B 的 SamplingFactory 接口尚未实现。"
-			"当前没有生成或修改任何样本。"));
+	return sampling::SamplingFactory::Generate(
+		method,
+		raster_reader_.get(),
+		vector_reader_.get(),
+		parameters,
+		samples,
+		method == sampling::SamplingMethod::kStratified
+			? &stratum_plan_
+			: nullptr);
 }
 
 void RemoteSamplingValidator::
@@ -6594,6 +6660,7 @@ void RemoteSamplingValidator::CreateMenus() {
 	data_menu->addAction(add_classification_map_action_);
 	data_menu->addAction(add_study_area_action_);
 	data_menu->addAction(import_sample_points_action_);
+	data_menu->addAction(export_sample_points_action_);
 
 	auto* view_menu = menuBar()->addMenu(tr("视图(&V)"));
 	view_menu->setObjectName("view_menu");
@@ -6644,6 +6711,7 @@ void RemoteSamplingValidator::CreateToolBar() {
 	tool_bar->addAction(add_classification_map_action_);
 	tool_bar->addAction(add_study_area_action_);
 	tool_bar->addAction(import_sample_points_action_);
+	tool_bar->addAction(export_sample_points_action_);
 	tool_bar->addSeparator();
 	tool_bar->addAction(zoom_in_action_);
 	tool_bar->addAction(zoom_out_action_);
