@@ -16,9 +16,7 @@
     <WindowsTargetPlatformVersion Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">10.0</WindowsTargetPlatformVersion>
     <WindowsTargetPlatformVersion Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">10.0</WindowsTargetPlatformVersion>
     <QtMsBuild Condition="'$(QtMsBuild)'=='' OR !Exists('$(QtMsBuild)\qt.targets')">$(MSBuildProjectDirectory)\QtMsBuild</QtMsBuild>
-    <VCTargetsPath Condition="!Exists('$(VCTargetsPath)\Platforms\x64\PlatformToolsets\v142\Toolset.props') and Exists('D:\VSBuildTools2022\MSBuild\Microsoft\VC\v160\Platforms\x64\PlatformToolsets\v142\Toolset.props')">D:\VSBuildTools2022\MSBuild\Microsoft\VC\v160\</VCTargetsPath>
-    <VCInstallDir_160>D:\VSBuildTools2022\VC\</VCInstallDir_160>
-  </PropertyGroup>
+      </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
@@ -40,12 +38,12 @@
     <Import Project="$(QtMsBuild)\qt_defaults.props" />
   </ImportGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="QtSettings">
-    <QtInstall>D:\Qt\5.15.2\msvc2019_64</QtInstall>
+    <QtInstall>5.15.2_msvc2019_64</QtInstall>
     <QtModules>core;gui;widgets</QtModules>
     <QtBuildConfig>debug</QtBuildConfig>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="QtSettings">
-    <QtInstall>D:\Qt\5.15.2\msvc2019_64</QtInstall>
+    <QtInstall>5.15.2_msvc2019_64</QtInstall>
     <QtModules>core;gui;widgets</QtModules>
     <QtBuildConfig>release</QtBuildConfig>
   </PropertyGroup>
@@ -63,18 +61,18 @@
     <Import Project="$(QtMsBuild)\Qt.props" />
   </ImportGroup>
   <PropertyGroup Label="Vcpkg">
-    <VcpkgRoot>D:\vcpkg\</VcpkgRoot>
+    <VcpkgRoot>C:\Program Files\Microsoft Visual Studio\18\Community\VC\vcpkg\</VcpkgRoot>
     <VcpkgEnabled>true</VcpkgEnabled>
     <VcpkgEnableManifest>true</VcpkgEnableManifest>
-    <VcpkgManifestInstall>true</VcpkgManifestInstall>
+    <VcpkgManifestInstall>false</VcpkgManifestInstall>
     <VcpkgManifestRoot>$(MSBuildProjectDirectory)\</VcpkgManifestRoot>
     <VcpkgTriplet>x64-windows-v142</VcpkgTriplet>
-    <VcpkgInstalledDir>$(LOCALAPPDATA)\vcpkg\remote_sampling_validator\</VcpkgInstalledDir>
+    <VcpkgInstalledDir>$(MSBuildProjectDirectory)\vcpkg_installed\</VcpkgInstalledDir>
     <VcpkgHostTriplet>x64-windows-v142</VcpkgHostTriplet>
     <VcpkgApplocalDeps>true</VcpkgApplocalDeps>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
-    <LocalDebuggerEnvironment>PATH=D:\Qt\5.15.2\msvc2019_64\bin;$(LOCALAPPDATA)\vcpkg\remote_sampling_validator\x64-windows-v142\debug\bin;%PATH%</LocalDebuggerEnvironment>
+    <LocalDebuggerEnvironment>PATH=C:\Qt\5.15.2\msvc2019_64\bin;$(MSBuildProjectDirectory)\vcpkg_installed\x64-windows-v142\debug\bin;$(MSBuildProjectDirectory)\vcpkg_installed\x64-windows-v142\bin;%PATH%</LocalDebuggerEnvironment>
     <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
@@ -98,7 +96,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="Configuration">
     <ClCompile>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
@@ -116,7 +114,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="Configuration">
     <ClCompile>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
@@ -140,6 +138,23 @@
     <QtUic Include="src\ui\remote_sampling_validator.ui" />
     <QtMoc Include="src\ui\remote_sampling_validator.h" />
     <ClCompile Include="src\app\main.cc" />
+    <ClCompile Include="src\core\accuracy_calculator.cc" />
+    <ClCompile Include="src\core\batch_metadata_reader.cc" />
+    <ClCompile Include="src\core\batch_report_generator.cc" />
+    <ClCompile Include="src\core\batch_sampler.cc" />
+    <ClCompile Include="src\core\cluster_layer.cc" />
+    <ClCompile Include="src\core\cluster_sampling.cc" />
+    <ClCompile Include="src\core\data_service.cc" />
+    <ClCompile Include="src\core\project_file.cc" />
+    <ClCompile Include="src\core\quality_evaluator.cc" />
+    <ClCompile Include="src\core\report_exporter.cc" />
+    <ClCompile Include="src\core\sample_io.cc" />
+    <ClCompile Include="src\core\sampling_engine.cc" />
+    <ClCompile Include="src\core\sampling_factory.cc" />
+    <ClCompile Include="src\core\simple_random_sampling.cc" />
+    <ClCompile Include="src\core\strata_layer.cc" />
+    <ClCompile Include="src\core\stratified_sampling.cc" />
+    <ClCompile Include="src\core\systematic_sampling.cc" />
     <ClCompile Include="src\ui\map_canvas.cc" />
     <ClCompile Include="src\ui\remote_sampling_validator.cc" />
     <ClCompile Include="src\core\core_types.cc">
@@ -160,10 +175,28 @@
     </ClCompile>
     <None Include="src\resources\remote_sampling_validator.ico" />
     <ResourceCompile Include="src\resources\remote_sampling_validator.rc" />
+    <ClInclude Include="src\core\accuracy_calculator.h" />
+    <ClInclude Include="src\core\batch_metadata_reader.h" />
+    <ClInclude Include="src\core\batch_report_generator.h" />
+    <ClInclude Include="src\core\batch_sampler.h" />
+    <ClInclude Include="src\core\batch_task.h" />
+    <ClInclude Include="src\core\cluster_layer.h" />
+    <ClInclude Include="src\core\cluster_sampling.h" />
     <ClInclude Include="src\core\core_types.h" />
+    <ClInclude Include="src\core\data_service.h" />
     <ClInclude Include="src\core\environment_checker.h" />
     <ClInclude Include="src\core\map_display_types.h" />
+    <ClInclude Include="src\core\project_file.h" />
+    <ClInclude Include="src\core\quality_evaluator.h" />
     <ClInclude Include="src\core\raster_reader.h" />
+    <ClInclude Include="src\core\report_exporter.h" />
+    <ClInclude Include="src\core\sample_io.h" />
+    <ClInclude Include="src\core\sampling_engine.h" />
+    <ClInclude Include="src\core\sampling_factory.h" />
+    <ClInclude Include="src\core\simple_random_sampling.h" />
+    <ClInclude Include="src\core\strata_layer.h" />
+    <ClInclude Include="src\core\stratified_sampling.h" />
+    <ClInclude Include="src\core\systematic_sampling.h" />
     <ClInclude Include="src\core\vector_reader.h" />
     <ClInclude Include="src\ui\map_canvas.h" />
     <ClInclude Include="stdafx.h" />
