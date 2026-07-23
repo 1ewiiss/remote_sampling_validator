@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "accuracy_calculator.h"
+#include "report_exporter.h"
 #include "sample_io.h"
 #include "strata_layer.h"
 
@@ -19,6 +21,26 @@ void InvalidateSamplingState(ProjectData* project) {
 void InvalidateGeneratedSamplePaths(ProjectData* project) {
     project->sample_path.clear();
     project->report_path.clear();
+}
+
+Sample* FindSampleById(QVector<Sample>* samples, int sample_id) {
+    for (Sample& sample : *samples) {
+        if (sample.sample_id == sample_id) {
+            return &sample;
+        }
+    }
+    return nullptr;
+}
+
+bool IsKnownReviewStatus(ReviewStatus review_status) {
+    switch (review_status) {
+        case ReviewStatus::kPending:
+        case ReviewStatus::kAccepted:
+        case ReviewStatus::kRejected:
+        case ReviewStatus::kUncertain:
+            return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -96,6 +118,114 @@ OperationResult DataService::ExportSamples(const QString& file_path) {
     }
     project_.sample_path = file_path;
     return OperationResult::Ok("Samples exported successfully");
+}
+
+OperationResult DataService::UpdateSampleReview(
+    int sample_id,
+    int ground_truth_label,
+    ReviewStatus review_status,
+    const QString& note) {
+    if (!IsKnownReviewStatus(review_status)) {
+        return OperationResult::Fail("Review status is invalid");
+    }
+    if (ground_truth_label < -1
+        || (review_status != ReviewStatus::kPending
+            && ground_truth_label < 0)) {
+        return OperationResult::Fail(
+            "Confirmed samples require a valid ground-truth label");
+    }
+    Sample* sample = FindSampleById(&project_.samples, sample_id);
+    if (sample == nullptr) {
+        return OperationResult::Fail(
+            QString("Sample %1 was not found").arg(sample_id));
+    }
+    Sample next_sample = *sample;
+    next_sample.ground_truth_label = ground_truth_label;
+    next_sample.review_status = review_status;
+    next_sample.note = note;
+    *sample = std::move(next_sample);
+    project_.report_path.clear();
+    return OperationResult::Ok("Sample review updated successfully");
+}
+
+OperationResult DataService::EvaluateSampleQuality(
+    int sample_id,
+    const QualityFactors& factors,
+    QualityAssessment* assessment) {
+    Sample* sample = FindSampleById(&project_.samples, sample_id);
+    if (sample == nullptr) {
+        return OperationResult::Fail(
+            QString("Sample %1 was not found").arg(sample_id));
+    }
+    Sample next_sample = *sample;
+    QualityAssessment next_assessment;
+    const OperationResult result = QualityEvaluator::Apply(
+        factors, &next_sample, &next_assessment);
+    if (!result.ok) {
+        return result;
+    }
+    *sample = std::move(next_sample);
+    if (assessment != nullptr) {
+        *assessment = next_assessment;
+    }
+    return result;
+}
+
+OperationResult DataService::SetSampleQualityLevel(
+    int sample_id,
+    QualityLevel quality_level) {
+    Sample* sample = FindSampleById(&project_.samples, sample_id);
+    if (sample == nullptr) {
+        return OperationResult::Fail(
+            QString("Sample %1 was not found").arg(sample_id));
+    }
+    Sample next_sample = *sample;
+    const OperationResult result = QualityEvaluator::SetManualLevel(
+        quality_level, &next_sample);
+    if (!result.ok) {
+        return result;
+    }
+    *sample = std::move(next_sample);
+    return result;
+}
+
+OperationResult DataService::GenerateAccuracyReport(
+    AccuracyReport* report) const {
+    if (report == nullptr) {
+        return OperationResult::Fail("Accuracy report output is null");
+    }
+    AccuracyReport next_report;
+    next_report.task_name = project_.task_name;
+    next_report.raster_path = project_.raster_path;
+    next_report.roi_path = project_.roi_path;
+    next_report.sampling_method = project_.sampling_method;
+    const OperationResult result = AccuracyCalculator::Calculate(
+        project_.samples, &next_report);
+    if (!result.ok) {
+        return result;
+    }
+    *report = std::move(next_report);
+    return OperationResult::Ok("Accuracy report generated successfully");
+}
+
+OperationResult DataService::ExportAccuracyReport(
+    const QString& file_path,
+    AccuracyReport* report) {
+    if (report == nullptr) {
+        return OperationResult::Fail("Accuracy report output is null");
+    }
+    AccuracyReport next_report;
+    OperationResult result = GenerateAccuracyReport(&next_report);
+    if (!result.ok) {
+        return result;
+    }
+    result = ReportExporter::ExportCsv(next_report, file_path);
+    if (!result.ok) {
+        return result;
+    }
+    project_.report_path = file_path;
+    *report = std::move(next_report);
+    return OperationResult::Ok("Accuracy report exported successfully");
 }
 
 OperationResult DataService::GenerateSimpleRandomSamples(

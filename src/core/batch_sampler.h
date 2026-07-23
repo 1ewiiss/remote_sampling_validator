@@ -1,22 +1,18 @@
 #ifndef SRC_CORE_BATCH_SAMPLER_H_
 #define SRC_CORE_BATCH_SAMPLER_H_
 
+#include <functional>
+
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
 #include "core_types.h"
+#include "batch_task.h"
 
 namespace sampling {
 
 class RasterReader;
-
-enum class BatchTaskStatus {
-    kQueued,
-    kRunning,
-    kCompleted,
-    kFailed,
-};
 
 struct BatchSamplingTask {
     int task_id = 0;
@@ -28,6 +24,9 @@ struct BatchSamplingTask {
     QString error_message;
 };
 
+using BatchSamplingProgressCallback =
+    std::function<void(const BatchSamplingTask&)>;
+
 class BatchSampler {
 public:
     static OperationResult Run(
@@ -36,7 +35,8 @@ public:
         const QString& output_directory,
         SamplingMethod method,
         const SamplingParameters& parameters,
-        QVector<BatchSamplingTask>* tasks);
+        QVector<BatchSamplingTask>* tasks,
+        const BatchSamplingProgressCallback& progress_callback = {});
 };
 
 }  // namespace sampling

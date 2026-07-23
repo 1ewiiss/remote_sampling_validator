@@ -6,6 +6,7 @@
 
 #include "map_display_types.h"
 #include "project_file.h"
+#include "quality_evaluator.h"
 #include "raster_reader.h"
 #include "simple_random_sampling.h"
 #include "stratified_sampling.h"
@@ -20,6 +21,22 @@ public:
     OperationResult LoadStudyArea(const QString& file_path, StudyAreaDisplayData* display_data);
     OperationResult ImportSamples(const QString& file_path);
     OperationResult ExportSamples(const QString& file_path);
+    OperationResult UpdateSampleReview(
+        int sample_id,
+        int ground_truth_label,
+        ReviewStatus review_status,
+        const QString& note);
+    OperationResult EvaluateSampleQuality(
+        int sample_id,
+        const QualityFactors& factors,
+        QualityAssessment* assessment = nullptr);
+    OperationResult SetSampleQualityLevel(
+        int sample_id,
+        QualityLevel quality_level);
+    OperationResult GenerateAccuracyReport(AccuracyReport* report) const;
+    OperationResult ExportAccuracyReport(
+        const QString& file_path,
+        AccuracyReport* report);
     OperationResult GenerateSimpleRandomSamples(
         const SimpleRandomSamplingParameters& parameters,
         QVector<Sample>* samples);

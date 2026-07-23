@@ -39,6 +39,7 @@ QJsonObject SampleToJson(const Sample& sample) {
         {"stratum_id", sample.stratum_id},
         {"cluster_id", sample.cluster_id},
         {"review_status", ReviewStatusToString(sample.review_status)},
+        {"quality_score", sample.quality_score},
         {"quality_level", QualityLevelToString(sample.quality_level)},
         {"note", sample.note},
     };
@@ -108,6 +109,15 @@ OperationResult SampleFromJson(const QJsonValue& value, int index, Sample* sampl
         || !IsKnownReviewStatus(review_status)
         || !IsKnownQualityLevel(quality_level)) {
         return OperationResult::Fail(QString("Project sample %1 has an invalid enum value").arg(index));
+    }
+    if (object.contains("quality_score")
+        && (!ReadRequiredInteger(
+                object, "quality_score", &parsed_sample.quality_score)
+            || parsed_sample.quality_score < 0
+            || parsed_sample.quality_score > 100)) {
+        return OperationResult::Fail(
+            QString("Project sample %1 has an invalid quality_score")
+                .arg(index));
     }
 
     parsed_sample.sampling_method = SamplingMethodFromString(sampling_method);

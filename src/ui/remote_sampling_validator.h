@@ -15,6 +15,8 @@ class MapCanvas;
 namespace sampling {
 	class RasterReader;
 	class VectorReader;
+	struct QualityFactors;
+	enum class BatchTaskStatus;
 }
 
 // 保存界面原始文本，而不是只保存已解析数字。
@@ -71,6 +73,11 @@ struct ValidationTaskState {
 	// 追加式确认历史；修改样本时不能覆盖旧记录。
 	QVector<sampling::ReviewRecord> review_records;
 
+	// 当前精度报告。has_valid_accuracy_report 为 true 时表示
+	// 报告对应当前样本；为 false 但报告有数据时保留并标记为旧报告。
+	sampling::AccuracyReport accuracy_report;
+	bool has_valid_accuracy_report = false;
+
 	bool classification_layer_visible = true;
 	bool study_area_layer_visible = true;
 	bool sample_layer_visible = true;
@@ -95,6 +102,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTableWidget;
+class QThread;
 
 namespace Ui {
 	class RemoteSamplingValidatorClass;
@@ -167,6 +175,10 @@ private:
 		const QString& file_path);
 
 	void ResetTaskUi();
+	void ClearSamplesAndReport(
+		const QString& reason);
+	void ClearStudyAreaAndDependentState(
+		const QString& reason);
 	void RestoreLayerVisibility();
 	void MarkDirty();
 	void SetDirty(bool dirty);
@@ -197,7 +209,8 @@ private:
 	bool ValidateSamplingParameters(
 		sampling::SamplingParameters* parameters,
 		QStringList* errors,
-		bool require_preview = true) const;
+		bool require_preview = true,
+		bool require_current_study_area = true) const;
 
 	void HandleSamplingControlsChanged();
 	void CaptureSamplingDesignState();
@@ -239,11 +252,67 @@ private:
 		const sampling::SamplingParameters& parameters,
 		QVector<sampling::Sample>* samples) const;
 
+	// 精度评价页。
+	void CreateAccuracyEvaluationPage();
+	void HandleGenerateAccuracyReport();
+	void HandleExportAccuracyReport();
+	void RefreshAccuracyEvaluationPage();
+	void DisplayAccuracyReport(
+		const sampling::AccuracyReport& report);
+	void InvalidateAccuracyReport(
+		const QString& reason);
+	void ClearAccuracyReport(
+		const QString& reason);
+
+	sampling::OperationResult
+		RequestAccuracyReportFromStudentB(
+			const QVector<sampling::Sample>& samples,
+			sampling::AccuracyReport* report) const;
+
+	// 批处理页。
+	void CreateBatchProcessingPage();
+	void HandleAddBatchTasks();
+	void HandleRemoveBatchTask();
+	void HandleClearQueuedBatchTasks();
+	void HandleStartBatchTasks();
+	void HandleRetryFailedBatchTasks();
+	void HandleShowBatchError();
+
+	void AddBatchTaskRow(
+		const QString& input_path,
+		const QString& output_directory);
+
+	int FindBatchTaskRow(
+		int task_id) const;
+
+	sampling::BatchTaskStatus BatchTaskStatusAt(
+		int row) const;
+
+	QString BatchTaskStatusText(
+		sampling::BatchTaskStatus status) const;
+
+	void SetBatchTaskStatus(
+		int row,
+		sampling::BatchTaskStatus status,
+		int progress,
+		const QString& error_message);
+
+	void ApplyBatchTaskResult(
+		int row,
+		bool completed,
+		const QString& output_path,
+		int sample_count,
+		const QString& completion_time,
+		const QString& error_message);
+
+	void UpdateBatchButtons();
+
 	void CreateSampleConfirmationPage();
 
 	void RefreshSampleViews();
 	void RefreshSampleTable();
 	void RefreshSampleStatistics();
+	void RefreshReviewHistoryTable();
 	void UpdateSampleLayerNode();
 
 	bool SelectSampleIndex(int sample_index);
@@ -251,6 +320,10 @@ private:
 	void HandleSampleTableSelectionChanged();
 	void HandlePreviousSample();
 	void HandleNextSample();
+
+	sampling::QualityFactors
+		BuildQualityFactorsFromForm() const;
+	void HandleCalculateQuality();
 
 	void LoadSelectedSampleIntoForm();
 	void ClearSelectedSample();
@@ -370,9 +443,20 @@ private:
 
 	QLineEdit* ground_truth_label_line_edit_ = nullptr;
 	QComboBox* review_status_combo_box_ = nullptr;
+
+	QLabel* quality_score_label_ = nullptr;
+	QComboBox* confidence_combo_box_ = nullptr;
+	QComboBox* image_condition_combo_box_ = nullptr;
+	QComboBox* location_condition_combo_box_ = nullptr;
+	QCheckBox* consistent_evidence_check_box_ = nullptr;
+	QCheckBox* severe_issue_check_box_ = nullptr;
 	QComboBox* quality_level_combo_box_ = nullptr;
+	QPushButton* calculate_quality_button_ = nullptr;
+	QLabel* quality_level_help_label_ = nullptr;
+
 	QLineEdit* reviewer_line_edit_ = nullptr;
 	QPlainTextEdit* review_note_text_edit_ = nullptr;
+	QTableWidget* review_history_table_widget_ = nullptr;
 
 	QPushButton* previous_sample_button_ = nullptr;
 	QPushButton* next_sample_button_ = nullptr;
@@ -384,6 +468,27 @@ private:
 	bool is_syncing_sample_selection_ = false;
 	bool is_loading_review_form_ = false;
 	bool review_form_dirty_ = false;
+
+	// 精度评价页。
+	QLabel* accuracy_empty_state_label_ = nullptr;
+	QLabel* accuracy_summary_label_ = nullptr;
+	QTableWidget* confusion_matrix_table_widget_ = nullptr;
+	QTableWidget* class_accuracy_table_widget_ = nullptr;
+	QPushButton* generate_accuracy_report_button_ = nullptr;
+	QPushButton* export_accuracy_report_button_ = nullptr;
+
+	// 批处理页。
+	QTableWidget* batch_task_table_widget_ = nullptr;
+	QPushButton* add_batch_task_button_ = nullptr;
+	QPushButton* remove_batch_task_button_ = nullptr;
+	QPushButton* clear_queued_batch_tasks_button_ = nullptr;
+	QPushButton* start_batch_tasks_button_ = nullptr;
+	QPushButton* retry_failed_batch_tasks_button_ = nullptr;
+	QPushButton* show_batch_error_button_ = nullptr;
+
+	int next_batch_task_id_ = 1;
+	bool is_batch_running_ = false;
+	QThread* batch_thread_ = nullptr;
 
 	// 停靠窗口。
 	QDockWidget* layer_dock_widget_ = nullptr;

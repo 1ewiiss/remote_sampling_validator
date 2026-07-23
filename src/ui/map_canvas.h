@@ -55,6 +55,9 @@ public:
 
     void SelectSample(int sample_index);
 
+    // 只清空指定业务图层，不影响其他成功图层。
+    void ClearLayer(MapLayerType layer_type);
+
     // 清空所有业务图层并恢复初始地图状态。
     void ClearAllLayers();
 

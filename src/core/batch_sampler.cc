@@ -11,6 +11,17 @@
 #include "vector_reader.h"
 
 namespace sampling {
+namespace {
+
+void Notify(
+    const BatchSamplingTask& task,
+    const BatchSamplingProgressCallback& callback) {
+    if (callback) {
+        callback(task);
+    }
+}
+
+}  // namespace
 
 OperationResult BatchSampler::Run(
     const RasterReader* raster_reader,
@@ -18,7 +29,8 @@ OperationResult BatchSampler::Run(
     const QString& output_directory,
     SamplingMethod method,
     const SamplingParameters& parameters,
-    QVector<BatchSamplingTask>* tasks) {
+    QVector<BatchSamplingTask>* tasks,
+    const BatchSamplingProgressCallback& progress_callback) {
     if (tasks == nullptr) {
         return OperationResult::Fail("Batch task output is null");
     }
@@ -39,6 +51,7 @@ OperationResult BatchSampler::Run(
         task.task_id = index + 1;
         task.input_path = QFileInfo(roi_paths[index]).absoluteFilePath();
         next_tasks.push_back(std::move(task));
+        Notify(next_tasks.back(), progress_callback);
     }
     const QString absolute_output_directory =
         QDir(output_directory).absolutePath();
@@ -47,6 +60,7 @@ OperationResult BatchSampler::Run(
             task.status = BatchTaskStatus::kFailed;
             task.progress = 100;
             task.error_message = "Cannot create batch output directory";
+            Notify(task, progress_callback);
         }
         *tasks = std::move(next_tasks);
         return OperationResult::Fail("Cannot create batch output directory");
@@ -57,6 +71,7 @@ OperationResult BatchSampler::Run(
     for (BatchSamplingTask& task : next_tasks) {
         task.status = BatchTaskStatus::kRunning;
         task.progress = 10;
+        Notify(task, progress_callback);
         const QString base_name = QFileInfo(task.input_path).completeBaseName();
         task.output_path = QDir(absolute_output_directory).filePath(
             QString("%1_%2_samples.csv")
@@ -71,9 +86,11 @@ OperationResult BatchSampler::Run(
             task.progress = 100;
             task.error_message = result.message;
             ++failed_count;
+            Notify(task, progress_callback);
             continue;
         }
         task.progress = 35;
+        Notify(task, progress_callback);
 
         QVector<Sample> samples;
         result = SamplingFactory::Generate(
@@ -83,9 +100,11 @@ OperationResult BatchSampler::Run(
             task.progress = 100;
             task.error_message = result.message;
             ++failed_count;
+            Notify(task, progress_callback);
             continue;
         }
         task.progress = 80;
+        Notify(task, progress_callback);
 
         result = SampleIo::ExportCsv(samples, task.output_path);
         if (!result.ok) {
@@ -93,12 +112,14 @@ OperationResult BatchSampler::Run(
             task.progress = 100;
             task.error_message = result.message;
             ++failed_count;
+            Notify(task, progress_callback);
             continue;
         }
         task.status = BatchTaskStatus::kCompleted;
         task.progress = 100;
         task.sample_count = samples.size();
         ++completed_count;
+        Notify(task, progress_callback);
     }
 
     *tasks = std::move(next_tasks);

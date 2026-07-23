@@ -25,6 +25,24 @@ const QStringList& CsvHeader() {
         "review_status",
         "quality_level",
         "note",
+        "quality_score",
+    };
+    return kHeader;
+}
+
+const QStringList& LegacyCsvHeader() {
+    static const QStringList kHeader = {
+        "sample_id",
+        "x",
+        "y",
+        "sampling_method",
+        "classified_label",
+        "ground_truth_label",
+        "stratum_id",
+        "cluster_id",
+        "review_status",
+        "quality_level",
+        "note",
     };
     return kHeader;
 }
@@ -158,13 +176,20 @@ bool ParseQualityLevel(const QString& text, QualityLevel* level) {
     return true;
 }
 
-OperationResult ParseSample(const QStringList& fields, int record_number, Sample* sample) {
-    if (fields.size() != CsvHeader().size()) {
+OperationResult ParseSample(
+    const QStringList& fields,
+    bool has_quality_score,
+    int record_number,
+    Sample* sample) {
+    const int expected_size = has_quality_score
+                                  ? CsvHeader().size()
+                                  : LegacyCsvHeader().size();
+    if (fields.size() != expected_size) {
         return OperationResult::Fail(
             QString("CSV record %1 has %2 fields; expected %3")
                 .arg(record_number)
                 .arg(fields.size())
-                .arg(CsvHeader().size()));
+                .arg(expected_size));
     }
 
     Sample parsed_sample;
@@ -190,6 +215,14 @@ OperationResult ParseSample(const QStringList& fields, int record_number, Sample
         return OperationResult::Fail(QString("CSV record %1 has an invalid quality_level").arg(record_number));
     }
     parsed_sample.note = fields[10];
+    if (has_quality_score
+        && (!ParseInteger(fields[11], &parsed_sample.quality_score)
+            || parsed_sample.quality_score < 0
+            || parsed_sample.quality_score > 100)) {
+        return OperationResult::Fail(
+            QString("CSV record %1 has an invalid quality_score")
+                .arg(record_number));
+    }
     *sample = parsed_sample;
     return OperationResult::Ok();
 }
@@ -217,6 +250,7 @@ OperationResult SampleIo::ExportCsv(const QVector<Sample>& samples, const QStrin
             ReviewStatusToString(sample.review_status),
             QualityLevelToString(sample.quality_level),
             sample.note,
+            QString::number(sample.quality_score),
         };
 
         QStringList escaped_fields;
@@ -271,15 +305,18 @@ OperationResult SampleIo::ImportCsv(const QString& file_path, QVector<Sample>* s
     if (!parse_result.ok) {
         return parse_result;
     }
-    if (rows.isEmpty() || rows.front() != CsvHeader()) {
+    if (rows.isEmpty()
+        || (rows.front() != CsvHeader() && rows.front() != LegacyCsvHeader())) {
         return OperationResult::Fail("CSV header does not match the Sample schema");
     }
+    const bool has_quality_score = rows.front() == CsvHeader();
 
     QVector<Sample> parsed_samples;
     parsed_samples.reserve(rows.size() - 1);
     for (int index = 1; index < rows.size(); ++index) {
         Sample sample;
-        const OperationResult sample_result = ParseSample(rows[index], index + 1, &sample);
+        const OperationResult sample_result = ParseSample(
+            rows[index], has_quality_score, index + 1, &sample);
         if (!sample_result.ok) {
             return sample_result;
         }

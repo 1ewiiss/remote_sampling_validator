@@ -516,6 +516,52 @@ void MapCanvas::mousePressEvent(
 
     QGraphicsView::mousePressEvent(event);
 }
+void MapCanvas::ClearLayer(
+    MapLayerType layer_type) {
+    switch (layer_type) {
+    case MapLayerType::kClassificationMap:
+        if (raster_item_ != nullptr) {
+            raster_item_->setPixmap(QPixmap());
+            raster_item_->setTransform(QTransform());
+            raster_item_->setVisible(false);
+        }
+        raster_extent_ = QRectF();
+        break;
+
+    case MapLayerType::kStudyArea:
+        if (study_area_item_ != nullptr) {
+            study_area_item_->setPath(QPainterPath());
+            study_area_item_->setVisible(false);
+        }
+        study_area_extent_ = QRectF();
+        break;
+
+    case MapLayerType::kSamplePoints:
+        if (sample_points_item_ != nullptr) {
+            const QList<QGraphicsItem*> child_items =
+                sample_points_item_->childItems();
+
+            for (QGraphicsItem* child_item : child_items) {
+                scene_->removeItem(child_item);
+                delete child_item;
+            }
+
+            sample_points_item_->setVisible(false);
+        }
+
+        sample_points_extent_ = QRectF();
+        selected_sample_index_ = -1;
+        break;
+    }
+
+    UpdateSceneRect();
+
+    if (fit_mode_ == FitMode::kVisibleLayers) {
+        ApplyCurrentFitMode();
+    }
+
+    scene_->update();
+}
 
 void MapCanvas::ClearAllLayers() {
     if (raster_item_ != nullptr) {
