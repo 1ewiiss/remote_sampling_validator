@@ -8,6 +8,8 @@
 
 #include <gdal_priv.h>
 
+#include "vector_reader.h"
+
 namespace sampling {
 namespace {
 
@@ -202,6 +204,26 @@ bool ClusterLayer::Contains(const QString& cluster_id, double x, double y) const
         }
         for (const OGRGeometry* geometry : cluster.geometries) {
             if (GeometryContainsOrTouches(geometry, &point)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+bool ClusterLayer::Intersects(
+    const QString& cluster_id,
+    const VectorReader* roi_reader) const {
+    if (roi_reader == nullptr || !roi_reader->IsOpen()) {
+        return false;
+    }
+    for (const Cluster& cluster : clusters_) {
+        if (cluster.id != cluster_id) {
+            continue;
+        }
+        for (const OGRGeometry* geometry : cluster.geometries) {
+            if (roi_reader->Intersects(geometry)) {
                 return true;
             }
         }

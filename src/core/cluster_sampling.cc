@@ -33,19 +33,26 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
         return OperationResult::Fail(
             "Cluster count and samples per cluster must be positive");
     }
-    if (parameters_.cluster_count > cluster_layer_->ClusterCount()) {
-        return OperationResult::Fail(
-            "Requested cluster count exceeds available clusters");
-    }
     if (parameters_.cluster_count
         > std::numeric_limits<int>::max() / parameters_.samples_per_cluster) {
         return OperationResult::Fail("Requested cluster sample count is too large");
     }
 
-    QStringList selected_ids = cluster_layer_->ClusterIds();
+    QStringList available_ids;
+    for (const QString& cluster_id : cluster_layer_->ClusterIds()) {
+        if (cluster_layer_->Intersects(cluster_id, roi_reader_)) {
+            available_ids.push_back(cluster_id);
+        }
+    }
+    if (parameters_.cluster_count > available_ids.size()) {
+        return OperationResult::Fail(
+            QString("Requested %1 clusters but only %2 are available in the study area")
+                .arg(parameters_.cluster_count)
+                .arg(available_ids.size()));
+    }
+
     std::mt19937_64 random_engine(parameters_.random_seed);
-    std::shuffle(selected_ids.begin(), selected_ids.end(), random_engine);
-    selected_ids = selected_ids.mid(0, parameters_.cluster_count);
+    std::shuffle(available_ids.begin(), available_ids.end(), random_engine);
 
     const int automatic_attempts =
         parameters_.samples_per_cluster > std::numeric_limits<int>::max() / 1000
@@ -62,7 +69,11 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
     QVector<Sample> generated_samples;
     generated_samples.reserve(
         parameters_.cluster_count * parameters_.samples_per_cluster);
-    for (const QString& cluster_id : selected_ids) {
+    int selected_cluster_count = 0;
+    for (const QString& cluster_id : available_ids) {
+        if (selected_cluster_count == parameters_.cluster_count) {
+            break;
+        }
         ClusterExtent extent;
         OperationResult result = cluster_layer_->GetExtent(cluster_id, &extent);
         if (!result.ok) {
@@ -74,14 +85,15 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
         extent.max_x = std::min(extent.max_x, roi_extent.max_x);
         extent.max_y = std::min(extent.max_y, roi_extent.max_y);
         if (extent.min_x >= extent.max_x || extent.min_y >= extent.max_y) {
-            return OperationResult::Fail(
-                "Selected cluster does not intersect the study area");
+            continue;
         }
         std::uniform_real_distribution<double> x_distribution(
             extent.min_x, extent.max_x);
         std::uniform_real_distribution<double> y_distribution(
             extent.min_y, extent.max_y);
         int cluster_sample_count = 0;
+        QVector<Sample> cluster_samples;
+        cluster_samples.reserve(parameters_.samples_per_cluster);
         for (int attempt = 0;
              attempt < maximum_attempts
              && cluster_sample_count < parameters_.samples_per_cluster;
@@ -94,22 +106,25 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
             }
             Sample sample;
             result = BuildSample(
-                x, y, generated_samples.size() + 1,
+                x, y, generated_samples.size() + cluster_samples.size() + 1,
                 SamplingMethod::kCluster, &sample);
             if (!result.ok) {
                 continue;
             }
             sample.cluster_id = cluster_id;
-            generated_samples.push_back(std::move(sample));
+            cluster_samples.push_back(std::move(sample));
             ++cluster_sample_count;
         }
-        if (cluster_sample_count != parameters_.samples_per_cluster) {
-            return OperationResult::Fail(
-                QString("Could generate only %1 of %2 samples in cluster %3")
-                    .arg(cluster_sample_count)
-                    .arg(parameters_.samples_per_cluster)
-                    .arg(cluster_id));
+        if (cluster_sample_count == parameters_.samples_per_cluster) {
+            generated_samples += cluster_samples;
+            ++selected_cluster_count;
         }
+    }
+    if (selected_cluster_count != parameters_.cluster_count) {
+        return OperationResult::Fail(
+            QString("Requested %1 clusters but only %2 were available for sampling")
+                .arg(parameters_.cluster_count)
+                .arg(selected_cluster_count));
     }
     *samples = std::move(generated_samples);
     return OperationResult::Ok("Cluster samples generated successfully");

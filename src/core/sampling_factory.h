@@ -14,6 +14,7 @@ public:
         const QString& file_path,
         const QString& id_field,
         const QString& target_projection_wkt,
+        const VectorReader* roi_reader,
         int* available_cluster_count);
 
     static OperationResult BuildStratumPlan(

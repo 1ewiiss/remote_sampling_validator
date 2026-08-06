@@ -265,6 +265,231 @@ VectorReader::~VectorReader() {
     Close();
 }
 
+bool PolygonStrictlyContains(const OGRPolygon* polygon, const OGRPoint* point) {
+    const OGRLinearRing* exterior_ring = polygon->getExteriorRing();
+    if (exterior_ring == nullptr
+        || exterior_ring->isPointOnRingBoundary(point)
+        || !exterior_ring->isPointInRing(point)) {
+        return false;
+    }
+    for (int index = 0; index < polygon->getNumInteriorRings(); ++index) {
+        const OGRLinearRing* interior_ring = polygon->getInteriorRing(index);
+        if (interior_ring->isPointOnRingBoundary(point)
+            || interior_ring->isPointInRing(point)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+long double Orientation(
+    double ax, double ay, double bx, double by, double cx, double cy) {
+    return static_cast<long double>(bx - ax) * (cy - ay)
+           - static_cast<long double>(by - ay) * (cx - ax);
+}
+
+bool SegmentsProperlyCross(
+    double a1x, double a1y, double a2x, double a2y,
+    double b1x, double b1y, double b2x, double b2y) {
+    const long double first = Orientation(a1x, a1y, a2x, a2y, b1x, b1y);
+    const long double second = Orientation(a1x, a1y, a2x, a2y, b2x, b2y);
+    const long double third = Orientation(b1x, b1y, b2x, b2y, a1x, a1y);
+    const long double fourth = Orientation(b1x, b1y, b2x, b2y, a2x, a2y);
+    return ((first > 0.0L && second < 0.0L)
+            || (first < 0.0L && second > 0.0L))
+           && ((third > 0.0L && fourth < 0.0L)
+               || (third < 0.0L && fourth > 0.0L));
+}
+
+const OGRLinearRing* BoundaryRing(const OGRPolygon* polygon, int index) {
+    return index == 0
+               ? polygon->getExteriorRing()
+               : polygon->getInteriorRing(index - 1);
+}
+
+bool PolygonHasVertexInside(
+    const OGRPolygon* source,
+    const OGRPolygon* target) {
+    const OGRLinearRing* ring = source->getExteriorRing();
+    if (ring == nullptr) {
+        return false;
+    }
+    const int point_count = ring->getNumPoints();
+    for (int index = 0; index < point_count - 1; ++index) {
+        OGRPoint point(ring->getX(index), ring->getY(index));
+        if (PolygonStrictlyContains(target, &point)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool PolygonBoundariesProperlyCross(
+    const OGRPolygon* first,
+    const OGRPolygon* second) {
+    const int first_ring_count = first->getNumInteriorRings() + 1;
+    const int second_ring_count = second->getNumInteriorRings() + 1;
+    for (int first_ring_index = 0;
+         first_ring_index < first_ring_count;
+         ++first_ring_index) {
+        const OGRLinearRing* first_ring =
+            BoundaryRing(first, first_ring_index);
+        if (first_ring == nullptr) {
+            continue;
+        }
+        for (int second_ring_index = 0;
+             second_ring_index < second_ring_count;
+             ++second_ring_index) {
+            const OGRLinearRing* second_ring =
+                BoundaryRing(second, second_ring_index);
+            if (second_ring == nullptr) {
+                continue;
+            }
+            for (int first_index = 0;
+                 first_index < first_ring->getNumPoints() - 1;
+                 ++first_index) {
+                for (int second_index = 0;
+                     second_index < second_ring->getNumPoints() - 1;
+                     ++second_index) {
+                    if (SegmentsProperlyCross(
+                            first_ring->getX(first_index),
+                            first_ring->getY(first_index),
+                            first_ring->getX(first_index + 1),
+                            first_ring->getY(first_index + 1),
+                            second_ring->getX(second_index),
+                            second_ring->getY(second_index),
+                            second_ring->getX(second_index + 1),
+                            second_ring->getY(second_index + 1))) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool PolygonHasSharedInteriorProbe(
+    const OGRPolygon* first,
+    const OGRPolygon* second) {
+    const OGRLinearRing* ring = first->getExteriorRing();
+    if (ring == nullptr) {
+        return false;
+    }
+    OGREnvelope envelope;
+    first->getEnvelope(&envelope);
+    const double scale = std::max(
+        envelope.MaxX - envelope.MinX,
+        envelope.MaxY - envelope.MinY);
+    if (!(scale > 0.0)) {
+        return false;
+    }
+    const double offset = scale * 1e-8;
+    for (int index = 0; index < ring->getNumPoints() - 1; ++index) {
+        const double start_x = ring->getX(index);
+        const double start_y = ring->getY(index);
+        const double delta_x = ring->getX(index + 1) - start_x;
+        const double delta_y = ring->getY(index + 1) - start_y;
+        const double length = std::hypot(delta_x, delta_y);
+        if (!(length > 0.0)) {
+            continue;
+        }
+        const double midpoint_x = start_x + delta_x * 0.5;
+        const double midpoint_y = start_y + delta_y * 0.5;
+        for (double direction : {-1.0, 1.0}) {
+            OGRPoint probe(
+                midpoint_x + direction * (-delta_y / length) * offset,
+                midpoint_y + direction * (delta_x / length) * offset);
+            if (PolygonStrictlyContains(first, &probe)
+                && PolygonStrictlyContains(second, &probe)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool PolygonsHavePositiveAreaOverlap(
+    const OGRPolygon* first,
+    const OGRPolygon* second) {
+    OGREnvelope first_envelope;
+    OGREnvelope second_envelope;
+    first->getEnvelope(&first_envelope);
+    second->getEnvelope(&second_envelope);
+    if (std::max(first_envelope.MinX, second_envelope.MinX)
+            >= std::min(first_envelope.MaxX, second_envelope.MaxX)
+        || std::max(first_envelope.MinY, second_envelope.MinY)
+               >= std::min(first_envelope.MaxY, second_envelope.MaxY)) {
+        return false;
+    }
+    return PolygonHasVertexInside(first, second)
+           || PolygonHasVertexInside(second, first)
+           || PolygonBoundariesProperlyCross(first, second)
+           || PolygonHasSharedInteriorProbe(first, second)
+           || PolygonHasSharedInteriorProbe(second, first);
+}
+
+int PolygonCount(const OGRGeometry* geometry) {
+    return wkbFlatten(geometry->getGeometryType()) == wkbPolygon
+               ? 1
+               : static_cast<const OGRMultiPolygon*>(geometry)
+                     ->getNumGeometries();
+}
+
+const OGRPolygon* PolygonAt(const OGRGeometry* geometry, int index) {
+    if (wkbFlatten(geometry->getGeometryType()) == wkbPolygon) {
+        return static_cast<const OGRPolygon*>(geometry);
+    }
+    return static_cast<const OGRPolygon*>(
+        static_cast<const OGRMultiPolygon*>(geometry)->getGeometryRef(index));
+}
+
+bool GeometriesHavePositiveAreaOverlap(
+    const OGRGeometry* first,
+    const OGRGeometry* second) {
+    for (int first_index = 0;
+         first_index < PolygonCount(first);
+         ++first_index) {
+        for (int second_index = 0;
+             second_index < PolygonCount(second);
+             ++second_index) {
+            if (PolygonsHavePositiveAreaOverlap(
+                    PolygonAt(first, first_index),
+                    PolygonAt(second, second_index))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool IsKnownSamplingMethod(const QString& text) {
+    return text == "unknown" || text == "simple_random" || text == "systematic"
+           || text == "stratified" || text == "cluster";
+}
+
+bool IsKnownReviewStatus(const QString& text) {
+    return text == "Pending" || text == "Accepted"
+           || text == "Rejected" || text == "Uncertain";
+}
+
+bool IsKnownQualityLevel(const QString& text) {
+    return text == "A" || text == "B" || text == "C" || text == "D" || text == "E";
+}
+
+OperationResult InvalidEnumResult(
+    const OGRFeature* feature,
+    int feature_number,
+    const char* field_name,
+    const QString& value) {
+    return OperationResult::Fail(
+        QString("Sample feature %1 (FID %2) has invalid %3 value '%4'")
+            .arg(feature_number)
+            .arg(feature->GetFID())
+            .arg(field_name)
+            .arg(value));
+}
+
 VectorReader::VectorReader(VectorReader&& other) noexcept
     : geometries_(std::move(other.geometries_)),
       info_(std::move(other.info_)),
@@ -553,7 +778,9 @@ OperationResult VectorReader::ReadSamples(
     QVector<Sample> next_samples;
     layer->ResetReading();
     OGRFeature* feature = nullptr;
+    int feature_number = 0;
     while ((feature = layer->GetNextFeature()) != nullptr) {
+        ++feature_number;
         const OGRGeometry* geometry = feature->GetGeometryRef();
         if (geometry == nullptr || geometry->IsEmpty()
             || wkbFlatten(geometry->getGeometryType()) != wkbPoint) {
@@ -582,12 +809,33 @@ OperationResult VectorReader::ReadSamples(
 
         QString text;
         if (ReadStringField(feature, "sampling_method", &text)) {
+            if (!IsKnownSamplingMethod(text)) {
+                const OperationResult result = InvalidEnumResult(
+                    feature, feature_number, "sampling_method", text);
+                OGRFeature::DestroyFeature(feature);
+                GDALClose(dataset);
+                return result;
+            }
             sample.sampling_method = SamplingMethodFromString(text);
         }
         if (ReadStringField(feature, "review_status", &text)) {
+            if (!IsKnownReviewStatus(text)) {
+                const OperationResult result = InvalidEnumResult(
+                    feature, feature_number, "review_status", text);
+                OGRFeature::DestroyFeature(feature);
+                GDALClose(dataset);
+                return result;
+            }
             sample.review_status = ReviewStatusFromString(text);
         }
         if (ReadStringField(feature, "quality_level", &text)) {
+            if (!IsKnownQualityLevel(text)) {
+                const OperationResult result = InvalidEnumResult(
+                    feature, feature_number, "quality_level", text);
+                OGRFeature::DestroyFeature(feature);
+                GDALClose(dataset);
+                return result;
+            }
             sample.quality_level = QualityLevelFromString(text);
         }
 
@@ -612,6 +860,18 @@ bool VectorReader::Contains(double x, double y) const {
     OGRPoint point(x, y);
     for (const OGRGeometry* geometry : geometries_) {
         if (GeometryContainsOrTouches(geometry, &point)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool VectorReader::Intersects(const OGRGeometry* geometry) const {
+    if (geometry == nullptr || geometry->IsEmpty()) {
+        return false;
+    }
+    for (const OGRGeometry* roi_geometry : geometries_) {
+        if (GeometriesHavePositiveAreaOverlap(roi_geometry, geometry)) {
             return true;
         }
     }

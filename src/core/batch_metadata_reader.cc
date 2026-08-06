@@ -72,6 +72,12 @@ OperationResult BatchMetadataReader::Run(
     next_tasks.reserve(raster_paths.size());
     const QString absolute_output_path =
         QFileInfo(output_csv_path).absoluteFilePath();
+    const QString output_directory =
+        QFileInfo(absolute_output_path).absolutePath();
+    if (!QDir().mkpath(output_directory)) {
+        return OperationResult::Fail(
+            "Cannot create metadata report directory: " + output_directory);
+    }
     for (int index = 0; index < raster_paths.size(); ++index) {
         BatchMetadataTask task;
         task.task_id = index + 1;

@@ -60,6 +60,12 @@ OperationResult QualityEvaluator::Apply(
     const QualityAssessment result = Evaluate(factors);
     sample->quality_score = result.quality_score;
     sample->quality_level = result.quality_level;
+    sample->is_very_confident = factors.is_very_confident;
+    sample->is_pure_location = factors.is_pure_location;
+    sample->has_clear_imagery = factors.has_clear_imagery;
+    sample->has_consistent_evidence = factors.has_consistent_evidence;
+    sample->has_boundary_or_mixed_pixel = factors.has_boundary_or_mixed_pixel;
+    sample->has_severe_issue = factors.has_severe_issue;
     if (assessment != nullptr) {
         *assessment = result;
     }

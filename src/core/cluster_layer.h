@@ -12,6 +12,8 @@
 
 namespace sampling {
 
+class VectorReader;
+
 struct ClusterExtent {
     double min_x = 0.0;
     double min_y = 0.0;
@@ -34,6 +36,7 @@ public:
     int ClusterCount() const;
     QStringList ClusterIds() const;
     bool Contains(const QString& cluster_id, double x, double y) const;
+    bool Intersects(const QString& cluster_id, const VectorReader* roi_reader) const;
     OperationResult GetExtent(
         const QString& cluster_id,
         ClusterExtent* extent) const;

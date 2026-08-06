@@ -382,6 +382,7 @@ private:
 	QTreeWidget* classification_metadata_tree_widget_ = nullptr;
 	QTreeWidget* study_area_metadata_tree_widget_ = nullptr;
 	QTreeWidget* sample_metadata_tree_widget_ = nullptr;
+	int data_import_page_index_ = -1;
 
 	// 抽样设计页。
 	QComboBox* sampling_method_combo_box_ = nullptr;

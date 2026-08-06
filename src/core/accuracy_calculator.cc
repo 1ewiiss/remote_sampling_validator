@@ -8,6 +8,15 @@
 #include <QMap>
 
 namespace sampling {
+namespace {
+
+bool IsEligibleSample(const Sample& sample) {
+    return sample.ground_truth_label >= 0
+           && sample.review_status != ReviewStatus::kPending
+           && sample.quality_level != QualityLevel::kE;
+}
+
+}  // namespace
 
 OperationResult AccuracyCalculator::Calculate(
     const QVector<Sample>& samples,
@@ -19,8 +28,7 @@ OperationResult AccuracyCalculator::Calculate(
     std::set<int> classes;
     int confirmed_count = 0;
     for (const Sample& sample : samples) {
-        if (sample.ground_truth_label < 0
-            || sample.review_status == ReviewStatus::kPending) {
+        if (!IsEligibleSample(sample)) {
             continue;
         }
         if (sample.classified_label < 0) {
@@ -60,8 +68,7 @@ OperationResult AccuracyCalculator::Calculate(
         class_count, QVector<int>(class_count, 0));
 
     for (const Sample& sample : samples) {
-        if (sample.ground_truth_label < 0
-            || sample.review_status == ReviewStatus::kPending) {
+        if (!IsEligibleSample(sample)) {
             continue;
         }
         const int row = class_indexes.value(sample.ground_truth_label);

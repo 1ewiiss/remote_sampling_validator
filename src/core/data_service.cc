@@ -165,6 +165,7 @@ OperationResult DataService::EvaluateSampleQuality(
         return result;
     }
     *sample = std::move(next_sample);
+    project_.report_path.clear();
     if (assessment != nullptr) {
         *assessment = next_assessment;
     }
@@ -186,6 +187,7 @@ OperationResult DataService::SetSampleQualityLevel(
         return result;
     }
     *sample = std::move(next_sample);
+    project_.report_path.clear();
     return result;
 }
 

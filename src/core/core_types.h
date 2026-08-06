@@ -50,34 +50,23 @@ enum class AllocationMethod {
     kEqual,
 };
 
-// B 返回给 A 的只读分层预览。
-// A 只能显示，不能修改 planned_sample_count。
 struct StratumPlanRow {
     QString stratum_id;
     QString statistic;
     int planned_sample_count = 0;
 };
 
-// A 负责采集和校验这些值，B 只读取，不修改界面控件。
 struct SamplingParameters {
-    // 简单随机和分层随机共用。
     int sample_count = 0;
     quint32 random_seed = 0;
-
-    // 系统抽样。
     double x_spacing = 0.0;
     double y_spacing = 0.0;
     bool use_random_start_offset = false;
-
-    // 分层随机抽样。
     StratificationSource stratification_source =
         StratificationSource::kClassificationMap;
     QString stratification_layer_path;
     QString stratification_field;
-    AllocationMethod allocation_method =
-        AllocationMethod::kProportional;
-
-    // 整群抽样。
+    AllocationMethod allocation_method = AllocationMethod::kProportional;
     QString cluster_layer_path;
     QString cluster_id_field;
     int cluster_count = 0;
@@ -94,7 +83,6 @@ struct Sample {
     QString stratum_id;
     QString cluster_id;
     ReviewStatus review_status = ReviewStatus::kPending;
-
     int quality_score = 60;
     QualityLevel quality_level = QualityLevel::kC;
     bool is_very_confident = false;
@@ -103,7 +91,6 @@ struct Sample {
     bool has_consistent_evidence = false;
     bool has_boundary_or_mixed_pixel = false;
     bool has_severe_issue = false;
-
     QString note;
 };
 
@@ -126,10 +113,7 @@ struct AccuracyReport {
     int total_samples = 0;
     int confirmed_samples = 0;
     QVector<int> class_list;
-
-    // 可选显示名称；缺失时 A 回退为类别编号。
     QMap<int, QString> class_names;
-
     QVector<QVector<int>> confusion_matrix;
     QMap<int, double> user_accuracy;
     QMap<int, double> producer_accuracy;
@@ -148,4 +132,3 @@ QualityLevel QualityLevelFromString(const QString& text);
 }  // namespace sampling
 
 #endif  // SRC_CORE_CORE_TYPES_H_
-

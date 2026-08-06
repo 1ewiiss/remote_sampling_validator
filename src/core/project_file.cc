@@ -40,6 +40,12 @@ QJsonObject SampleToJson(const Sample& sample) {
         {"cluster_id", sample.cluster_id},
         {"review_status", ReviewStatusToString(sample.review_status)},
         {"quality_score", sample.quality_score},
+        {"is_very_confident", sample.is_very_confident},
+        {"is_pure_location", sample.is_pure_location},
+        {"has_clear_imagery", sample.has_clear_imagery},
+        {"has_consistent_evidence", sample.has_consistent_evidence},
+        {"has_boundary_or_mixed_pixel", sample.has_boundary_or_mixed_pixel},
+        {"has_severe_issue", sample.has_severe_issue},
         {"quality_level", QualityLevelToString(sample.quality_level)},
         {"note", sample.note},
     };
@@ -118,6 +124,36 @@ OperationResult SampleFromJson(const QJsonValue& value, int index, Sample* sampl
         return OperationResult::Fail(
             QString("Project sample %1 has an invalid quality_score")
                 .arg(index));
+    }
+    const char* const factor_names[] = {
+        "is_very_confident",
+        "is_pure_location",
+        "has_clear_imagery",
+        "has_consistent_evidence",
+        "has_boundary_or_mixed_pixel",
+        "has_severe_issue",
+    };
+    bool* const factor_values[] = {
+        &parsed_sample.is_very_confident,
+        &parsed_sample.is_pure_location,
+        &parsed_sample.has_clear_imagery,
+        &parsed_sample.has_consistent_evidence,
+        &parsed_sample.has_boundary_or_mixed_pixel,
+        &parsed_sample.has_severe_issue,
+    };
+    for (int factor_index = 0; factor_index < 6; ++factor_index) {
+        const QJsonValue factor_value =
+            object.value(QLatin1String(factor_names[factor_index]));
+        if (factor_value.isUndefined()) {
+            continue;
+        }
+        if (!factor_value.isBool()) {
+            return OperationResult::Fail(
+                QString("Project sample %1 has an invalid %2")
+                    .arg(index)
+                    .arg(factor_names[factor_index]));
+        }
+        *factor_values[factor_index] = factor_value.toBool();
     }
 
     parsed_sample.sampling_method = SamplingMethodFromString(sampling_method);

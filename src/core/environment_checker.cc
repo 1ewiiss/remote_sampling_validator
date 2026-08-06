@@ -6,6 +6,9 @@
 #include <ogr_api.h>
 #include <proj.h>
 
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QLibraryInfo>
 #include <QStringList>
 
@@ -16,11 +19,116 @@ bool HasDriver(const char* driver_name) {
     return GetGDALDriverManager()->GetDriverByName(driver_name) != nullptr;
 }
 
+QString FindDataPath(
+    const char* config_name,
+    const char* environment_name,
+    const char* legacy_environment_name,
+    const QString& directory_name,
+    const QString& marker_file_name) {
+    QStringList candidates;
+
+    const char* configured_path =
+        CPLGetConfigOption(config_name, nullptr);
+    if (configured_path != nullptr) {
+        candidates.append(QString::fromUtf8(configured_path));
+    }
+
+    candidates.append(
+        QString::fromLocal8Bit(qgetenv(environment_name)));
+    if (legacy_environment_name != nullptr) {
+        candidates.append(
+            QString::fromLocal8Bit(
+                qgetenv(legacy_environment_name)));
+    }
+
+    const QString application_directory =
+        QCoreApplication::applicationDirPath();
+    if (!application_directory.isEmpty()) {
+        const QDir directory(application_directory);
+        candidates.append(directory.filePath(directory_name));
+        candidates.append(
+            directory.filePath("share/" + directory_name));
+        candidates.append(
+            directory.filePath("../share/" + directory_name));
+    }
+
+    const QString vcpkg_installed_directory =
+        QString::fromLocal8Bit(qgetenv("VCPKG_INSTALLED_DIR"));
+    if (!vcpkg_installed_directory.isEmpty()) {
+        candidates.append(
+            QDir(vcpkg_installed_directory)
+            .filePath(
+                "x64-windows-v142/share/" +
+                directory_name));
+    }
+
+    const QString local_app_data =
+        QString::fromLocal8Bit(qgetenv("LOCALAPPDATA"));
+    if (!local_app_data.isEmpty()) {
+        candidates.append(
+            QDir(local_app_data).filePath(
+                "vcpkg/remote_sampling_validator/"
+                "x64-windows-v142/share/" +
+                directory_name));
+    }
+
+    for (const QString& candidate : candidates) {
+        if (candidate.isEmpty()) {
+            continue;
+        }
+
+        const QString normalized_path =
+            QDir::cleanPath(candidate);
+        if (QFileInfo(
+                QDir(normalized_path)
+                .filePath(marker_file_name))
+                .isFile()) {
+            return normalized_path;
+        }
+    }
+
+    return {};
+}
+
+QString FindProjDataPath() {
+    return FindDataPath(
+        "PROJ_DATA",
+        "PROJ_DATA",
+        "PROJ_LIB",
+        QStringLiteral("proj"),
+        QStringLiteral("proj.db"));
+}
+
+QString FindGdalDataPath() {
+    return FindDataPath(
+        "GDAL_DATA",
+        "GDAL_DATA",
+        nullptr,
+        QStringLiteral("gdal"),
+        QStringLiteral("gdalvrt.xsd"));
+}
+
 bool CanTransformWithProj(QString* error_message) {
+    const QString proj_data_path = FindProjDataPath();
+    QByteArray encoded_proj_data_path;
+    if (!proj_data_path.isEmpty()) {
+        encoded_proj_data_path = proj_data_path.toUtf8();
+        CPLSetConfigOption(
+            "PROJ_DATA",
+            encoded_proj_data_path.constData());
+    }
+
     PJ_CONTEXT* context = proj_context_create();
     if (context == nullptr) {
         *error_message = "PROJ context creation failed";
         return false;
+    }
+
+    if (!encoded_proj_data_path.isEmpty()) {
+        const char* search_paths[] = {
+            encoded_proj_data_path.constData(),
+        };
+        proj_context_set_search_paths(context, 1, search_paths);
     }
 
     PJ* raw_transform = proj_create_crs_to_crs(context, "EPSG:4326", "EPSG:3857", nullptr);
@@ -54,6 +162,15 @@ bool CanTransformWithProj(QString* error_message) {
 }  // namespace
 
 EnvironmentCheckResult EnvironmentChecker::Run() {
+    const QString gdal_data_path = FindGdalDataPath();
+    if (!gdal_data_path.isEmpty()) {
+        const QByteArray encoded_gdal_data_path =
+            gdal_data_path.toUtf8();
+        CPLSetConfigOption(
+            "GDAL_DATA",
+            encoded_gdal_data_path.constData());
+    }
+
     GDALAllRegister();
     OGRRegisterAll();
 
@@ -83,4 +200,3 @@ EnvironmentCheckResult EnvironmentChecker::Run() {
 }
 
 }  // namespace sampling
-

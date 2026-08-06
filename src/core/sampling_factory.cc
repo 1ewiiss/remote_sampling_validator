@@ -81,9 +81,13 @@ OperationResult SamplingFactory::CountAvailableClusters(
     const QString& file_path,
     const QString& id_field,
     const QString& target_projection_wkt,
+    const VectorReader* roi_reader,
     int* available_cluster_count) {
     if (available_cluster_count == nullptr) {
         return OperationResult::Fail("Available cluster count output is null");
+    }
+    if (roi_reader == nullptr || !roi_reader->IsOpen()) {
+        return OperationResult::Fail("Study area is not open");
     }
     ClusterLayer cluster_layer;
     const OperationResult result = cluster_layer.Open(
@@ -91,7 +95,13 @@ OperationResult SamplingFactory::CountAvailableClusters(
     if (!result.ok) {
         return result;
     }
-    *available_cluster_count = cluster_layer.ClusterCount();
+    int next_count = 0;
+    for (const QString& cluster_id : cluster_layer.ClusterIds()) {
+        if (cluster_layer.Intersects(cluster_id, roi_reader)) {
+            ++next_count;
+        }
+    }
+    *available_cluster_count = next_count;
     return OperationResult::Ok("Available clusters counted successfully");
 }
 

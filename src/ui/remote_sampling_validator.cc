@@ -40,6 +40,7 @@
 #include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QWidget>
+#include <QtWidgets/QScrollArea>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSet>
@@ -102,7 +103,51 @@ namespace {
 			'g',
 			15);
 	}
+	QString FormatLocalDateTime(
+		const QDateTime& date_time,
+		const QString& invalid_text) {
+		if (!date_time.isValid()) {
+			return invalid_text;
+		}
 
+		const QDateTime local_time =
+			date_time.toLocalTime();
+
+		const QDate date = local_time.date();
+		const QTime time = local_time.time();
+
+		return QStringLiteral("%1-%2-%3 %4:%5:%6")
+			.arg(
+				date.year(),
+				4,
+				10,
+				QChar('0'))
+			.arg(
+				date.month(),
+				2,
+				10,
+				QChar('0'))
+			.arg(
+				date.day(),
+				2,
+				10,
+				QChar('0'))
+			.arg(
+				time.hour(),
+				2,
+				10,
+				QChar('0'))
+			.arg(
+				time.minute(),
+				2,
+				10,
+				QChar('0'))
+			.arg(
+				time.second(),
+				2,
+				10,
+				QChar('0'));
+	}
 	bool ValidateGeneratedSamples(
 		sampling::SamplingMethod expected_method,
 		const QVector<sampling::Sample>& samples,
@@ -3104,9 +3149,8 @@ ValidateTaskReferences(
 			tr("样本"),
 			state.sample_path);
 	}
-	check_file(
-		tr("报告"),
-		state.report_path);
+	// 报告内容已嵌入工程文件；report_path 只是上次导出位置，
+	// 即使 CSV 被移动或删除，也不应阻止工程恢复。
 	check_file(
 		tr("外部分层图层"),
 		state.sampling_design
@@ -3927,8 +3971,10 @@ void RemoteSamplingValidator::ApplyStudyAreaLoadResult(
 	layer_tree_widget_->setCurrentItem(
 		study_area_layer_item_);
 
-	// 数据导入页是第 2 个标签页。
-	task_tab_widget_->setCurrentIndex(1);
+	if (data_import_page_index_ >= 0) {
+		task_tab_widget_->setCurrentIndex(
+			data_import_page_index_);
+	}
 
 	if (coordinate_system.trimmed().isEmpty()) {
 		AppendLog(
@@ -4175,7 +4221,10 @@ LoadClassificationMap(
 	layer_tree_widget_->setCurrentItem(
 		classification_layer_item_);
 
-	task_tab_widget_->setCurrentIndex(1);
+	if (data_import_page_index_ >= 0) {
+		task_tab_widget_->setCurrentIndex(
+			data_import_page_index_);
+	}
 
 	// 最后提交底层 Reader。
 	raster_reader_ =
@@ -4800,13 +4849,9 @@ RefreshReviewHistoryTable() {
 
 		set_item(
 			6,
-			record.review_time.isValid()
-			? record.review_time
-			.toLocalTime()
-			.toString(
-				QStringLiteral(
-					"yyyy-MM-dd HH:mm:ss"))
-			: tr("-"));
+			FormatLocalDateTime(
+				record.review_time,
+				tr("-")));
 
 		set_item(
 			7,
@@ -6370,8 +6415,10 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		sample_metadata_tree_widget_,
 		1);
 
-	task_tab_widget_->addTab(
-		data_import_page, tr("数据导入"));
+	data_import_page_index_ =
+		task_tab_widget_->addTab(
+			data_import_page,
+			tr("数据导入"));
 	CreateSamplingDesignPage();
 	CreateSampleConfirmationPage();
 	CreateAccuracyEvaluationPage();
@@ -6395,8 +6442,9 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		});
 
 	main_splitter_->addWidget(task_tab_widget_);
-	main_splitter_->setStretchFactor(0, 3);
-	main_splitter_->setStretchFactor(1, 2);
+	main_splitter_->setStretchFactor(0, 1);
+	main_splitter_->setStretchFactor(1, 3);
+	main_splitter_->setSizes({ 320, 900 });
 }
 
 void RemoteSamplingValidator::
@@ -6753,13 +6801,9 @@ DisplayAccuracyReport(
 	}
 
 	const QString generate_time =
-		report.generate_time.isValid()
-		? report.generate_time
-		.toLocalTime()
-		.toString(
-			QStringLiteral(
-				"yyyy-MM-dd HH:mm:ss"))
-		: tr("未知");
+		FormatLocalDateTime(
+			report.generate_time,
+			tr("未知"));
 
 	// 直接显示 B 返回的总体精度和 Kappa，
 	// 不乘 100，不重新计算。
@@ -7484,56 +7528,69 @@ CreateBatchProcessingPage() {
 	batch_task_table_widget_->
 		setWordWrap(false);
 
+	// 路径过长时保留开头和文件名，
+	// 例如 C:\Users\...\roi_a.geojson。
+	batch_task_table_widget_->
+		setTextElideMode(
+			Qt::ElideMiddle);
+
+	batch_task_table_widget_->
+		setHorizontalScrollMode(
+			QAbstractItemView::ScrollPerPixel);
+
 	batch_task_table_widget_->
 		setSortingEnabled(false);
 
 	batch_task_table_widget_->
 		verticalHeader()->setVisible(false);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskIdColumn,
-			QHeaderView::ResizeToContents);
+	auto* batch_header =
+		batch_task_table_widget_->
+		horizontalHeader();
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskTypeColumn,
-			QHeaderView::ResizeToContents);
+	// 所有列允许用户手动拖动宽度，
+	// 避免多个 Stretch 列互相挤压。
+	batch_header->setSectionResizeMode(
+		QHeaderView::Interactive);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskInputColumn,
-			QHeaderView::Stretch);
+	batch_header->setMinimumSectionSize(60);
+	batch_header->setStretchLastSection(false);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskOutputColumn,
-			QHeaderView::Stretch);
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskIdColumn,
+		85);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskStatusColumn,
-			QHeaderView::ResizeToContents);
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskTypeColumn,
+		110);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskProgressColumn,
-			QHeaderView::ResizeToContents);
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskInputColumn,
+		260);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskSampleCountColumn,
-			QHeaderView::ResizeToContents);
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskOutputColumn,
+		300);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskCompletionTimeColumn,
-			QHeaderView::ResizeToContents);
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskStatusColumn,
+		75);
 
-	batch_task_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			kBatchTaskErrorColumn,
-			QHeaderView::Stretch);
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskProgressColumn,
+		70);
+
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskSampleCountColumn,
+		95);
+
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskCompletionTimeColumn,
+		180);
+
+	batch_task_table_widget_->setColumnWidth(
+		kBatchTaskErrorColumn,
+		300);
 
 	page_layout->addWidget(
 		batch_task_table_widget_,
@@ -8398,11 +8455,9 @@ HandleStartBatchTasks() {
 					}
 
 					const QString completion_time =
-						QDateTime::currentDateTime()
-						.toString(
-							QStringLiteral(
-								"yyyy-MM-dd "
-								"HH:mm:ss"));
+						FormatLocalDateTime(
+							QDateTime::currentDateTime(),
+							QStringLiteral("-"));
 
 					QMetaObject::invokeMethod(
 						this,
@@ -8576,8 +8631,7 @@ HandleShowBatchError() {
 			row,
 			kBatchTaskErrorColumn);
 
-	if (error_item == nullptr ||
-		error_item->text().isEmpty()) {
+	if (error_item == nullptr) {
 		QMessageBox::information(
 			this,
 			tr("错误详情"),
@@ -8586,12 +8640,27 @@ HandleShowBatchError() {
 		return;
 	}
 
-	const QString task_id =
-		batch_task_table_widget_->
-		item(
+	const QString error_text =
+		error_item->text();
+
+	if (error_text.isEmpty()) {
+		QMessageBox::information(
+			this,
+			tr("错误详情"),
+			tr("所选任务没有错误信息。"));
+
+		return;
+	}
+
+	const QTableWidgetItem* task_id_item =
+		batch_task_table_widget_->item(
 			row,
-			kBatchTaskIdColumn)
-		->text();
+			kBatchTaskIdColumn);
+
+	const QString task_id =
+		task_id_item == nullptr
+		? tr("未知")
+		: task_id_item->text();
 
 	QDialog error_dialog(this);
 
@@ -8620,7 +8689,7 @@ HandleShowBatchError() {
 
 	// setPlainText 不做截断，用户还能全选复制。
 	error_text_edit->setPlainText(
-		error_item->text());
+		error_text);
 
 	auto* button_box =
 		new QDialogButtonBox(
@@ -8764,12 +8833,31 @@ CreateSamplingDesignPage() {
 	auto* page = new QWidget(task_tab_widget_);
 	page->setObjectName("sampling_design_page");
 
-	auto* page_layout = new QVBoxLayout(page);
+	auto* outer_layout = new QVBoxLayout(page);
+	outer_layout->setContentsMargins(0, 0, 0, 0);
+	outer_layout->setSpacing(0);
+
+	auto* scroll_area = new QScrollArea(page);
+	scroll_area->setWidgetResizable(true);
+	scroll_area->setHorizontalScrollBarPolicy(
+		Qt::ScrollBarAsNeeded);
+	scroll_area->setVerticalScrollBarPolicy(
+		Qt::ScrollBarAsNeeded);
+
+	auto* content_widget =
+		new QWidget(scroll_area);
+
+	auto* page_layout =
+		new QVBoxLayout(content_widget);
+
 	page_layout->setContentsMargins(16, 16, 16, 16);
 	page_layout->setSpacing(12);
 
+	scroll_area->setWidget(content_widget);
+	outer_layout->addWidget(scroll_area);
+
 	auto* method_group_box =
-		new QGroupBox(tr("抽样方法"), page);
+		new QGroupBox(tr("抽样方法"), content_widget);
 
 	auto* method_layout =
 		new QFormLayout(method_group_box);
@@ -8805,7 +8893,7 @@ CreateSamplingDesignPage() {
 		sampling_method_combo_box_);
 
 	auto* parameters_group_box =
-		new QGroupBox(tr("方法参数"), page);
+		new QGroupBox(tr("方法参数"), content_widget);
 
 	auto* parameters_layout =
 		new QVBoxLayout(parameters_group_box);
@@ -8815,6 +8903,11 @@ CreateSamplingDesignPage() {
 
 	sampling_parameter_stack_->setObjectName(
 		"sampling_parameter_stack");
+
+	sampling_parameter_stack_->setMinimumHeight(380);
+	sampling_parameter_stack_->setSizePolicy(
+		QSizePolicy::Preferred,
+		QSizePolicy::MinimumExpanding);
 
 	auto* simple_random_page =
 		new QWidget(sampling_parameter_stack_);
@@ -8958,7 +9051,7 @@ CreateSamplingDesignPage() {
 		sampling_parameter_stack_);
 
 	auto* summary_group_box =
-		new QGroupBox(tr("参数摘要"), page);
+		new QGroupBox(tr("参数摘要"), content_widget);
 
 	auto* summary_layout =
 		new QVBoxLayout(summary_group_box);
@@ -8988,7 +9081,7 @@ CreateSamplingDesignPage() {
 		sampling_error_label_);
 
 	sampling_progress_bar_ =
-		new QProgressBar(page);
+		new QProgressBar(content_widget);
 
 	sampling_progress_bar_->setObjectName(
 		"sampling_progress_bar");
@@ -9000,7 +9093,7 @@ CreateSamplingDesignPage() {
 	sampling_progress_bar_->setVisible(false);
 
 	generate_samples_button_ =
-		new QPushButton(tr("生成样本"), page);
+		new QPushButton(tr("生成样本"), content_widget);
 
 	generate_samples_button_->setObjectName(
 		"generate_samples_button");
@@ -9074,6 +9167,8 @@ CreateStratifiedSamplingPage() {
 
 	page->setObjectName(
 		"stratified_sampling_page");
+
+	page->setMinimumHeight(350);
 
 	auto* page_layout =
 		new QVBoxLayout(page);
@@ -9333,6 +9428,8 @@ CreateClusterSamplingPage() {
 
 	page->setObjectName(
 		"cluster_sampling_page");
+
+	page->setMinimumHeight(230);
 
 	auto* page_layout =
 		new QVBoxLayout(page);
@@ -10731,6 +10828,7 @@ RequestAvailableClusterCountFromStudentB(
 			file_path,
 			field_name,
 			raster_reader_->info().projection_wkt,
+			vector_reader_.get(),
 			available_cluster_count);
 }
 
@@ -10803,7 +10901,7 @@ CreateSampleConfirmationPage() {
 
 	sample_table_widget_->setSortingEnabled(false);
 	sample_table_widget_->setAlternatingRowColors(true);
-
+	sample_table_widget_->setMinimumHeight(260);
 	sample_table_widget_->horizontalHeader()->
 		setSectionResizeMode(
 			QHeaderView::ResizeToContents);
@@ -11126,27 +11224,34 @@ CreateSampleConfirmationPage() {
 	button_layout->addWidget(
 		save_review_button_);
 
+	auto* lower_widget = new QWidget(page);
+	auto* lower_layout = new QVBoxLayout(lower_widget);
+
+	lower_layout->setContentsMargins(0, 0, 0, 0);
+	lower_layout->setSpacing(8);
+
+	lower_layout->addWidget(details_group_box);
+	lower_layout->addWidget(review_group_box);
+	lower_layout->addWidget(review_history_group_box);
+	lower_layout->addWidget(sample_value_error_label_);
+	lower_layout->addLayout(button_layout);
+
+	auto* lower_scroll_area =
+		new QScrollArea(page);
+
+	lower_scroll_area->setWidgetResizable(true);
+	lower_scroll_area->setWidget(lower_widget);
+
 	page_layout->addWidget(
 		sample_statistics_label_);
 
 	page_layout->addWidget(
 		sample_table_widget_,
-		1);
+		3);
 
 	page_layout->addWidget(
-		details_group_box);
-
-	page_layout->addWidget(
-		review_group_box);
-
-	page_layout->addWidget(
-		review_history_group_box);
-
-	page_layout->addWidget(
-		sample_value_error_label_);
-
-	page_layout->addLayout(
-		button_layout);
+		lower_scroll_area,
+		2);
 
 	sample_confirmation_page_index_ =
 		task_tab_widget_->addTab(
@@ -11424,6 +11529,6 @@ void RemoteSamplingValidator::ShowAboutDialog() {
 		this,
 		tr("关于"),
 		tr("自动化遥感抽样验证软件\n\n"
-			"当前已接入学生B第1-2天底层接口。\n"
+			"当前已接入学生B第1-21天底层接口。\n"
 			"可用抽样方法示例：%1").arg(method_text));
 }

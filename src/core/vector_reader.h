@@ -48,6 +48,7 @@ public:
         const QString& file_path,
         QStringList* field_names);
     bool Contains(double x, double y) const;
+    bool Intersects(const OGRGeometry* geometry) const;
     void Close();
 
     bool IsOpen() const;
