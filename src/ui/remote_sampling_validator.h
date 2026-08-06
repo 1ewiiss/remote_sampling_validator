@@ -255,7 +255,9 @@ private:
 	// 精度评价页。
 	void CreateAccuracyEvaluationPage();
 	void HandleGenerateAccuracyReport();
+	void HandleExportInterpretationResults();
 	void HandleExportAccuracyReport();
+	void HandleExportResultPackage();
 	void RefreshAccuracyEvaluationPage();
 	void DisplayAccuracyReport(
 		const sampling::AccuracyReport& report);
@@ -344,7 +346,7 @@ private:
 	bool TrySetRasterDisplayData(
 		const sampling::RasterDisplayData& data,
 		const QString& source_path);
-
+	
 	bool TrySetStudyAreaDisplayData(
 		const sampling::StudyAreaDisplayData& data,
 		const QString& source_path);
@@ -476,7 +478,10 @@ private:
 	QTableWidget* confusion_matrix_table_widget_ = nullptr;
 	QTableWidget* class_accuracy_table_widget_ = nullptr;
 	QPushButton* generate_accuracy_report_button_ = nullptr;
+	QPushButton* export_samples_result_button_ = nullptr;
+	QPushButton* export_interpretation_results_button_ = nullptr;
 	QPushButton* export_accuracy_report_button_ = nullptr;
+	QPushButton* export_result_package_button_ = nullptr;
 
 	// 批处理页。
 	QTableWidget* batch_task_table_widget_ = nullptr;

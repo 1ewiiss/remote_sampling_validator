@@ -53,9 +53,6 @@
     <ResourceCompile Include="src\resources\remote_sampling_validator.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
-    <ClInclude Include="stdafx.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="src\core\core_types.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -71,9 +68,6 @@
     <ClInclude Include="src\core\vector_reader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClCompile Include="stdafx.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\app\main.cc">
@@ -133,6 +127,30 @@
     <ClCompile Include="src\core\systematic_sampling.cc">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_internal.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_project.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_data_import.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_sampling.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_sample_review.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_accuracy.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_batch.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\remote_sampling_validator_shell.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\ui\map_canvas.h">
@@ -190,6 +208,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\core\systematic_sampling.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ui\remote_sampling_validator_internal.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

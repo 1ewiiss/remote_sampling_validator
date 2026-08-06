@@ -1,7 +1,5 @@
-#include "stdafx.h"
-
 #include "src/ui/map_canvas.h"
-
+#include "src/ui/ui_theme.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -43,23 +41,44 @@ namespace {
             return;
         }
 
-        QColor outline_color(110, 110, 110);
+        QColor outline_color =
+            UiTheme::Color(
+                UiTheme::ColorRole::
+                kMapSamplePendingOutline);
         QBrush brush(Qt::NoBrush);
 
         switch (review_status) {
         case sampling::ReviewStatus::kAccepted:
-            outline_color = QColor(35, 135, 65);
-            brush = QBrush(QColor(55, 180, 85));
+            outline_color =
+                UiTheme::Color(
+                    UiTheme::ColorRole::
+                    kMapSampleAcceptedOutline);
+            brush = QBrush(
+                UiTheme::Color(
+                    UiTheme::ColorRole::
+                    kMapSampleAcceptedFill));
             break;
 
         case sampling::ReviewStatus::kRejected:
-            outline_color = QColor(185, 35, 35);
-            brush = QBrush(QColor(225, 65, 65));
+            outline_color =
+                UiTheme::Color(
+                    UiTheme::ColorRole::
+                    kMapSampleRejectedOutline);
+            brush = QBrush(
+                UiTheme::Color(
+                    UiTheme::ColorRole::
+                    kMapSampleRejectedFill));
             break;
 
         case sampling::ReviewStatus::kUncertain:
-            outline_color = QColor(185, 135, 0);
-            brush = QBrush(QColor(245, 190, 30));
+            outline_color =
+                UiTheme::Color(
+                    UiTheme::ColorRole::
+                    kMapSampleUncertainOutline);
+            brush = QBrush(
+                UiTheme::Color(
+                    UiTheme::ColorRole::
+                    kMapSampleUncertainFill));
             break;
 
         case sampling::ReviewStatus::kPending:
@@ -70,7 +89,8 @@ namespace {
 
         QPen pen(
             selected
-            ? QColor(30, 105, 230)
+            ? UiTheme::Color(
+                UiTheme::ColorRole::kMapSelection)
             : outline_color);
 
         pen.setWidthF(selected ? 3.0 : 1.8);
@@ -89,7 +109,9 @@ MapCanvas::MapCanvas(QWidget* parent)
     setScene(scene_);
 
     setAlignment(Qt::AlignCenter);
-    setBackgroundBrush(QColor(245, 245, 245));
+    setBackgroundBrush(
+        UiTheme::Color(
+            UiTheme::ColorRole::kMapBackground));
     setFrameShape(QFrame::StyledPanel);
 
     setMinimumSize(560, 400);
@@ -128,13 +150,20 @@ MapCanvas::MapCanvas(QWidget* parent)
     study_area_item_->setAcceptedMouseButtons(Qt::NoButton);
     study_area_item_->setVisible(false);
 
-    QPen study_area_pen(QColor(220, 90, 20));
+    QPen study_area_pen(
+        UiTheme::Color(
+            UiTheme::ColorRole::
+            kMapStudyAreaOutline));
     study_area_pen.setWidthF(2.0);
 
     // 屏幕像素宽度保持不变，放大缩小时边界仍然清楚。
     study_area_pen.setCosmetic(true);
 
-    study_area_item_->setPen(study_area_pen);
+    study_area_item_->setBrush(
+        QBrush(
+            UiTheme::Color(
+                UiTheme::ColorRole::
+                kMapStudyAreaFill)));
 
     // Alpha=70，半透明填充。
     study_area_item_->setBrush(
