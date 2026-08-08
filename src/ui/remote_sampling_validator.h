@@ -9,6 +9,7 @@
 #include <QtCore/QStringList>
 #include <QtCore/QtGlobal>
 #include <QtWidgets/QMainWindow>
+#include <QtCore/QHash>
 
 class MapCanvas;
 
@@ -173,7 +174,11 @@ private:
 
 	bool LoadSamplePoints(
 		const QString& file_path);
+	void RefreshTaskHomePage();
 
+	void SetMetadataTreeEmptyState(
+		QTreeWidget* tree_widget,
+		const QString& message);
 	void ResetTaskUi();
 	void ClearSamplesAndReport(
 		const QString& reason);
@@ -203,6 +208,8 @@ private:
 	void CreateSamplingDesignPage();
 	QWidget* CreateStratifiedSamplingPage();
 	QWidget* CreateClusterSamplingPage();
+	QWidget* CreateStratifiedSamplingPreviewPage();
+	QWidget* CreateClusterSamplingPreviewPage();
 
 	void RefreshSamplingDesign();
 
@@ -210,7 +217,14 @@ private:
 		sampling::SamplingParameters* parameters,
 		QStringList* errors,
 		bool require_preview = true,
-		bool require_current_study_area = true) const;
+		bool require_current_study_area = true,
+		QHash<QWidget*, QStringList>* field_errors = nullptr) const;
+
+	void ApplySamplingFieldErrors(
+		const QHash<QWidget*, QStringList>& field_errors);
+
+	void FocusFirstInvalidSamplingField(
+		const QHash<QWidget*, QStringList>& field_errors);
 
 	void HandleSamplingControlsChanged();
 	void CaptureSamplingDesignState();
@@ -230,7 +244,9 @@ private:
 		const QStringList& fields,
 		const QString& preferred_field);
 
-	void SetSamplingBusy(bool busy);
+	void SetSamplingBusy(
+		bool busy,
+		const QString& progress_text = QString());
 	void HandleGenerateSamples();
 
 	sampling::OperationResult RequestVectorFieldsFromStudentB(
@@ -329,6 +345,8 @@ private:
 
 	void LoadSelectedSampleIntoForm();
 	void ClearSelectedSample();
+	void ClearReviewSaveFeedback();
+	void ClearReviewValidationFeedback();
 	void MarkReviewFormDirty();
 	bool MaybeResolveUnsavedReview();
 	bool SaveCurrentReview();
@@ -378,6 +396,13 @@ private:
 	QAction* about_action_ = nullptr;
 
 	// 主页面控件。
+	// 任务首页。
+	QLabel* task_home_task_label_ = nullptr;
+	QTreeWidget* task_home_status_tree_widget_ = nullptr;
+	QLabel* task_home_next_step_label_ = nullptr;
+	QPushButton* task_home_primary_button_ = nullptr;
+	bool has_active_task_ = false;
+
 	QSplitter* main_splitter_ = nullptr;
 	MapCanvas* map_canvas_ = nullptr;
 	QTabWidget* task_tab_widget_ = nullptr;
@@ -385,10 +410,12 @@ private:
 	QTreeWidget* study_area_metadata_tree_widget_ = nullptr;
 	QTreeWidget* sample_metadata_tree_widget_ = nullptr;
 	int data_import_page_index_ = -1;
+	int accuracy_evaluation_page_index_ = -1;
 
 	// 抽样设计页。
 	QComboBox* sampling_method_combo_box_ = nullptr;
 	QStackedWidget* sampling_parameter_stack_ = nullptr;
+	QStackedWidget* sampling_preview_stack_ = nullptr;
 
 	QLineEdit* sample_count_line_edit_ = nullptr;
 	QLineEdit* simple_random_seed_line_edit_ = nullptr;
@@ -419,6 +446,7 @@ private:
 	QPushButton* refresh_cluster_info_button_ = nullptr;
 	QLabel* available_cluster_count_label_ = nullptr;
 
+	QHash<QWidget*, QLabel*> sampling_field_error_labels_;
 	QLabel* sampling_summary_label_ = nullptr;
 	QLabel* sampling_error_label_ = nullptr;
 	QProgressBar* sampling_progress_bar_ = nullptr;
@@ -438,6 +466,11 @@ private:
 	QTableWidget* sample_table_widget_ = nullptr;
 	QLabel* sample_statistics_label_ = nullptr;
 
+	QStackedWidget* sample_review_stack_ = nullptr;
+	QLabel* sample_review_empty_state_label_ = nullptr;
+	QWidget* sample_review_editor_widget_ = nullptr;
+	QLabel* selected_sample_context_label_ = nullptr;
+
 	QLabel* selected_sample_id_label_ = nullptr;
 	QLabel* selected_coordinate_label_ = nullptr;
 	QLabel* selected_method_label_ = nullptr;
@@ -445,6 +478,7 @@ private:
 	QLabel* sample_value_error_label_ = nullptr;
 
 	QLineEdit* ground_truth_label_line_edit_ = nullptr;
+	QLabel* ground_truth_label_error_label_ = nullptr;
 	QComboBox* review_status_combo_box_ = nullptr;
 
 	QLabel* quality_score_label_ = nullptr;
@@ -459,6 +493,9 @@ private:
 
 	QLineEdit* reviewer_line_edit_ = nullptr;
 	QPlainTextEdit* review_note_text_edit_ = nullptr;
+
+	QLabel* review_save_error_label_ = nullptr;
+	QPushButton* toggle_review_history_button_ = nullptr;
 	QTableWidget* review_history_table_widget_ = nullptr;
 
 	QPushButton* previous_sample_button_ = nullptr;

@@ -158,16 +158,13 @@ MapCanvas::MapCanvas(QWidget* parent)
 
     // 屏幕像素宽度保持不变，放大缩小时边界仍然清楚。
     study_area_pen.setCosmetic(true);
+    study_area_item_->setPen(study_area_pen);
 
     study_area_item_->setBrush(
         QBrush(
             UiTheme::Color(
                 UiTheme::ColorRole::
                 kMapStudyAreaFill)));
-
-    // Alpha=70，半透明填充。
-    study_area_item_->setBrush(
-        QBrush(QColor(255, 170, 40, 70)));
 
     sample_points_item_ =
         new QGraphicsItemGroup();

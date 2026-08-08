@@ -5,6 +5,16 @@
 #include "src/core/quality_evaluator.h"
 #include "src/core/raster_reader.h"
 
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+#include <QtGui/QIcon>
+#include <QtGui/QIntValidator>
+#include <QtGui/QKeySequence>
+#include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStyle>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QSignalBlocker>
 #include <QtWidgets/QAbstractItemView>
@@ -25,6 +35,10 @@
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QTableWidget>
 #include <QtWidgets/QVBoxLayout>
+#include <QtWidgets/QFrame>
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+#include <QtCore/QVector>
 
 using remote_sampling_validator_internal::FormatLocalDateTime;
 using remote_sampling_validator_internal::FormatNumber;
@@ -32,6 +46,133 @@ using remote_sampling_validator_internal::IsSampleEligibleForAccuracy;
 using remote_sampling_validator_internal::kQualityLocationBoundaryOrMixed;
 using remote_sampling_validator_internal::kQualityLocationOrdinary;
 using remote_sampling_validator_internal::kQualityLocationPure;
+
+namespace {
+
+	QIcon ReviewStatusIcon(
+		QStyle* widget_style,
+		sampling::ReviewStatus status) {
+		if (widget_style == nullptr) {
+			return QIcon();
+		}
+
+		QStyle::StandardPixmap pixmap =
+			QStyle::SP_MessageBoxInformation;
+
+		switch (status) {
+		case sampling::ReviewStatus::kAccepted:
+			pixmap = QStyle::SP_DialogApplyButton;
+			break;
+		case sampling::ReviewStatus::kRejected:
+			pixmap = QStyle::SP_DialogCancelButton;
+			break;
+		case sampling::ReviewStatus::kUncertain:
+			pixmap = QStyle::SP_MessageBoxWarning;
+			break;
+		case sampling::ReviewStatus::kPending:
+			break;
+		}
+
+		return widget_style->standardIcon(pixmap);
+	}
+
+	QIcon QualityLevelIcon(
+		QStyle* widget_style,
+		sampling::QualityLevel level) {
+		if (widget_style == nullptr) {
+			return QIcon();
+		}
+
+		QStyle::StandardPixmap pixmap =
+			QStyle::SP_MessageBoxInformation;
+
+		switch (level) {
+		case sampling::QualityLevel::kA:
+		case sampling::QualityLevel::kB:
+			pixmap = QStyle::SP_DialogApplyButton;
+			break;
+		case sampling::QualityLevel::kC:
+			break;
+		case sampling::QualityLevel::kD:
+			pixmap = QStyle::SP_MessageBoxWarning;
+			break;
+		case sampling::QualityLevel::kE:
+			pixmap = QStyle::SP_MessageBoxCritical;
+			break;
+		}
+
+		return widget_style->standardIcon(pixmap);
+	}
+
+	QString SamplingMethodDisplayText(
+		sampling::SamplingMethod method) {
+		switch (method) {
+		case sampling::SamplingMethod::kSimpleRandom:
+			return QCoreApplication::translate(
+				"RemoteSamplingValidator",
+				"简单随机抽样");
+		case sampling::SamplingMethod::kSystematic:
+			return QCoreApplication::translate(
+				"RemoteSamplingValidator",
+				"系统抽样");
+		case sampling::SamplingMethod::kStratified:
+			return QCoreApplication::translate(
+				"RemoteSamplingValidator",
+				"分层抽样");
+		case sampling::SamplingMethod::kCluster:
+			return QCoreApplication::translate(
+				"RemoteSamplingValidator",
+				"整群抽样");
+		case sampling::SamplingMethod::kUnknown:
+			break;
+		}
+
+		return QCoreApplication::translate(
+			"RemoteSamplingValidator",
+			"未知");
+	}
+
+	QString ReviewStatusDisplayText(
+		sampling::ReviewStatus status) {
+		switch (status) {
+		case sampling::ReviewStatus::kAccepted:
+			return QCoreApplication::translate(
+				"RemoteSamplingValidator",
+				"已接受");
+		case sampling::ReviewStatus::kRejected:
+			return QCoreApplication::translate(
+				"RemoteSamplingValidator",
+				"已拒绝");
+		case sampling::ReviewStatus::kUncertain:
+			return QCoreApplication::translate(
+				"RemoteSamplingValidator",
+				"不确定");
+		case sampling::ReviewStatus::kPending:
+			break;
+		}
+
+		return QCoreApplication::translate(
+			"RemoteSamplingValidator",
+			"待确认");
+	}
+
+	void ConfigureReviewFormLayout(
+		QFormLayout* form_layout) {
+		if (form_layout == nullptr) {
+			return;
+		}
+
+		form_layout->setFieldGrowthPolicy(
+			QFormLayout::AllNonFixedFieldsGrow);
+
+		form_layout->setRowWrapPolicy(
+			QFormLayout::WrapLongRows);
+
+		form_layout->setLabelAlignment(
+			Qt::AlignLeft | Qt::AlignVCenter);
+	}
+
+}  // namespace
 
 void RemoteSamplingValidator::
 RefreshSampleTable() {
@@ -56,7 +197,7 @@ RefreshSampleTable() {
 		const auto set_item =
 			[this, sample_index](
 				int column,
-				const QString& text) {
+				const QString& text) -> QTableWidgetItem* {
 					auto* item =
 						new QTableWidgetItem(text);
 
@@ -68,53 +209,115 @@ RefreshSampleTable() {
 						sample_index,
 						column,
 						item);
+
+					return item;
 			};
 
-		set_item(
-			0,
-			QString::number(sample.sample_id));
+		auto* id_item =
+			set_item(
+				0,
+				QString::number(sample.sample_id));
 
-		set_item(1, FormatNumber(sample.x));
-		set_item(2, FormatNumber(sample.y));
+		id_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
 
-		set_item(
-			3,
-			sampling::SamplingMethodToString(
-				sample.sampling_method));
-		set_item(
-			4,
-			sample.stratum_id.isEmpty()
-			? tr("-")
-			: sample.stratum_id);
+		auto* x_item =
+			set_item(
+				1,
+				FormatNumber(sample.x));
 
-		set_item(
-			5,
-			sample.cluster_id.isEmpty()
-			? tr("-")
-			: sample.cluster_id);
+		x_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+		x_item->setToolTip(
+			FormatNumber(sample.x));
 
-		set_item(
-			6,
-			sample.classified_label >= 0
-			? QString::number(
-				sample.classified_label)
-			: tr("未取值"));
+		auto* y_item =
+			set_item(
+				2,
+				FormatNumber(sample.y));
 
-		set_item(
-			7,
-			sample.ground_truth_label >= 0
-			? QString::number(
-				sample.ground_truth_label)
-			: tr("未填写"));
+		y_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+		y_item->setToolTip(
+			FormatNumber(sample.y));
 
-		set_item(
-			8,
-			sampling::ReviewStatusToString(
+		auto* sampling_method_item =
+			set_item(
+				3,
+				SamplingMethodDisplayText(
+					sample.sampling_method));
+
+		sampling_method_item->setToolTip(
+			sampling_method_item->text());
+
+		auto* stratum_id_item =
+			set_item(
+				4,
+				sample.stratum_id.isEmpty()
+				? tr("-")
+				: sample.stratum_id);
+
+		stratum_id_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+
+		auto* cluster_id_item =
+			set_item(
+				5,
+				sample.cluster_id.isEmpty()
+				? tr("-")
+				: sample.cluster_id);
+
+		cluster_id_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+
+		stratum_id_item->setToolTip(
+			stratum_id_item->text());
+
+		cluster_id_item->setToolTip(
+			cluster_id_item->text());
+
+		auto* classified_label_item =
+			set_item(
+				6,
+				sample.classified_label >= 0
+				? QString::number(
+					sample.classified_label)
+				: tr("未取值"));
+
+		classified_label_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+
+		auto* ground_truth_label_item =
+			set_item(
+				7,
+				sample.ground_truth_label >= 0
+				? QString::number(
+					sample.ground_truth_label)
+				: tr("未填写"));
+
+		ground_truth_label_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+
+		auto* status_item =
+			set_item(
+				8,
+				ReviewStatusDisplayText(
+					sample.review_status));
+
+		status_item->setIcon(
+			ReviewStatusIcon(
+				sample_table_widget_->style(),
 				sample.review_status));
 
-		set_item(
-			9,
-			sampling::QualityLevelToString(
+		auto* quality_item =
+			set_item(
+				9,
+				sampling::QualityLevelToString(
+					sample.quality_level));
+
+		quality_item->setIcon(
+			QualityLevelIcon(
+				sample_table_widget_->style(),
 				sample.quality_level));
 	}
 
@@ -206,42 +409,70 @@ RefreshReviewHistoryTable() {
 		const auto set_item =
 			[this, row](
 				int column,
-				const QString& text) {
+				const QString& text) -> QTableWidgetItem* {
+					auto* item =
+						new QTableWidgetItem(text);
+
 					review_history_table_widget_->
 						setItem(
 							row,
 							column,
-							new QTableWidgetItem(
-								text));
+							item);
+
+					return item;
 			};
 
-		set_item(
-			0,
-			QString::number(
-				record.sample_id));
+		auto* sample_id_item =
+			set_item(
+				0,
+				QString::number(
+					record.sample_id));
 
-		set_item(
-			1,
-			record.old_label >= 0
-			? QString::number(
-				record.old_label)
-			: tr("-"));
+		sample_id_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
 
-		set_item(
-			2,
-			record.new_label >= 0
-			? QString::number(
-				record.new_label)
-			: tr("-"));
+		auto* old_label_item =
+			set_item(
+				1,
+				record.old_label >= 0
+				? QString::number(
+					record.old_label)
+				: tr("-"));
 
-		set_item(
-			3,
-			sampling::ReviewStatusToString(
+		old_label_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+
+		auto* new_label_item =
+			set_item(
+				2,
+				record.new_label >= 0
+				? QString::number(
+					record.new_label)
+				: tr("-"));
+
+		new_label_item->setTextAlignment(
+			Qt::AlignRight | Qt::AlignVCenter);
+
+		auto* status_item =
+			set_item(
+				3,
+				ReviewStatusDisplayText(
+					record.review_status));
+
+		status_item->setIcon(
+			ReviewStatusIcon(
+				review_history_table_widget_->style(),
 				record.review_status));
 
-		set_item(
-			4,
-			sampling::QualityLevelToString(
+		auto* quality_item =
+			set_item(
+				4,
+				sampling::QualityLevelToString(
+					record.quality_level));
+
+		quality_item->setIcon(
+			QualityLevelIcon(
+				review_history_table_widget_->style(),
 				record.quality_level));
 
 		set_item(
@@ -256,11 +487,45 @@ RefreshReviewHistoryTable() {
 				record.review_time,
 				tr("-")));
 
-		set_item(
-			7,
+		const QString note_text =
 			record.note.isEmpty()
 			? tr("-")
-			: record.note);
+			: record.note;
+
+		auto* note_item =
+			set_item(
+				7,
+				note_text);
+
+		note_item->setToolTip(
+			note_text);
+	}
+
+	if (toggle_review_history_button_ != nullptr) {
+		const int history_count =
+			ordered_records.size();
+
+		if (history_count == 0) {
+			QSignalBlocker toggle_blocker(
+				toggle_review_history_button_);
+
+			toggle_review_history_button_->
+				setChecked(false);
+
+			review_history_table_widget_->
+				setVisible(false);
+		}
+
+		toggle_review_history_button_->setEnabled(
+			history_count > 0);
+
+		toggle_review_history_button_->setText(
+			toggle_review_history_button_->
+			isChecked()
+			? tr("收起确认历史（%1）")
+			.arg(history_count)
+			: tr("展开确认历史（%1）")
+			.arg(history_count));
 	}
 
 	review_history_table_widget_->
@@ -345,6 +610,17 @@ SelectSampleIndex(
 
 			sample_table_widget_->selectRow(
 				sample_index);
+
+			QTableWidgetItem* const selected_item =
+				sample_table_widget_->item(
+					sample_index,
+					0);
+
+			if (selected_item != nullptr) {
+				sample_table_widget_->scrollToItem(
+					selected_item,
+					QAbstractItemView::EnsureVisible);
+			}
 		}
 
 		is_syncing_sample_selection_ = false;
@@ -513,7 +789,8 @@ BuildQualityFactorsFromForm() const {
 
 void RemoteSamplingValidator::
 HandleCalculateQuality() {
-	if (selected_sample_index_ < 0 ||
+	if (is_loading_review_form_ ||
+		selected_sample_index_ < 0 ||
 		selected_sample_index_ >=
 		task_state_.samples.size() ||
 		quality_score_label_ == nullptr ||
@@ -561,6 +838,22 @@ LoadSelectedSampleIntoForm() {
 		task_state_.samples[
 			selected_sample_index_];
 
+	ClearReviewValidationFeedback();
+
+	if (sample_review_stack_ != nullptr &&
+		sample_review_editor_widget_ != nullptr) {
+		sample_review_stack_->setCurrentWidget(
+			sample_review_editor_widget_);
+	}
+
+	if (selected_sample_context_label_ != nullptr) {
+		selected_sample_context_label_->setText(
+			tr("当前审核：样本 %1（第 %2 / %3 条）")
+			.arg(sample.sample_id)
+			.arg(selected_sample_index_ + 1)
+			.arg(task_state_.samples.size()));
+	}
+
 	selected_sample_id_label_->setText(
 		QString::number(
 			sample.sample_id));
@@ -571,7 +864,7 @@ LoadSelectedSampleIntoForm() {
 		.arg(FormatNumber(sample.y)));
 
 	selected_method_label_->setText(
-		sampling::SamplingMethodToString(
+		SamplingMethodDisplayText(
 			sample.sampling_method));
 
 	sample_value_error_label_->clear();
@@ -819,6 +1112,33 @@ ClearSelectedSample() {
 		map_canvas_->SelectSample(-1);
 	}
 
+	ClearReviewValidationFeedback();
+
+	if (sample_review_stack_ != nullptr &&
+		sample_review_empty_state_label_ != nullptr) {
+		const bool has_samples =
+			!task_state_.samples.isEmpty();
+
+		sample_review_empty_state_label_->setText(
+			has_samples
+			? tr("尚未选择样本。\n"
+				"请在上方样本表中选择一条记录，"
+				"地图将同步定位到该样本。")
+			: tr("当前没有可审核样本。\n"
+				"请先在“抽样设计”中生成样本，"
+				"或导入样本点。"));
+
+		sample_review_stack_->setCurrentWidget(
+			sample_review_empty_state_label_);
+	}
+
+	if (selected_sample_context_label_ != nullptr) {
+		selected_sample_context_label_->setText(
+			task_state_.samples.isEmpty()
+			? tr("当前没有可审核样本")
+			: tr("当前未选择样本"));
+	}
+
 	if (selected_sample_id_label_ != nullptr) {
 		selected_sample_id_label_->setText(
 			tr("未选择"));
@@ -953,6 +1273,43 @@ ClearSelectedSample() {
 }
 
 void RemoteSamplingValidator::
+ClearReviewSaveFeedback() {
+	if (review_save_error_label_ == nullptr) {
+		return;
+	}
+
+	review_save_error_label_->clear();
+
+	UiTheme::SetFeedbackState(
+		review_save_error_label_,
+		UiTheme::FeedbackState::kNone);
+}
+
+void RemoteSamplingValidator::
+ClearReviewValidationFeedback() {
+	if (ground_truth_label_error_label_ !=
+		nullptr) {
+		ground_truth_label_error_label_->clear();
+
+		UiTheme::SetFeedbackState(
+			ground_truth_label_error_label_,
+			UiTheme::FeedbackState::kNone);
+	}
+
+	if (ground_truth_label_line_edit_ != nullptr) {
+		UiTheme::SetFeedbackState(
+			ground_truth_label_line_edit_,
+			UiTheme::FeedbackState::kNone);
+
+		ground_truth_label_line_edit_->
+			setAccessibleDescription(
+				QString());
+	}
+
+	ClearReviewSaveFeedback();
+}
+
+void RemoteSamplingValidator::
 MarkReviewFormDirty() {
 	if (is_loading_review_form_ ||
 		selected_sample_index_ < 0 ||
@@ -962,6 +1319,18 @@ MarkReviewFormDirty() {
 	}
 
 	review_form_dirty_ = true;
+
+	if (selected_sample_context_label_ != nullptr) {
+		const sampling::Sample& sample =
+			task_state_.samples.at(
+				selected_sample_index_);
+
+		selected_sample_context_label_->setText(
+			tr("当前审核：样本 %1（第 %2 / %3 条）— 有未保存修改")
+			.arg(sample.sample_id)
+			.arg(selected_sample_index_ + 1)
+			.arg(task_state_.samples.size()));
+	}
 }
 
 bool RemoteSamplingValidator::
@@ -1005,6 +1374,8 @@ SaveCurrentReview() {
 		return false;
 	}
 
+	ClearReviewValidationFeedback();
+
 	const QString ground_truth_text =
 		ground_truth_label_line_edit_->
 		text().trimmed();
@@ -1020,14 +1391,32 @@ SaveCurrentReview() {
 		new_label < 0 ||
 		!ground_truth_label_line_edit_->
 		hasAcceptableInput()) {
-		QMessageBox::warning(
-			this,
-			tr("无法保存确认"),
-			tr("ground_truth_label 不能为空，"
-				"并且必须是大于或等于 0 的整数。"));
+		const QString error_message =
+			tr("请输入大于或等于 0 的整数。");
+
+		if (ground_truth_label_error_label_ !=
+			nullptr) {
+			ground_truth_label_error_label_->setText(
+				error_message);
+
+			UiTheme::SetFeedbackState(
+				ground_truth_label_error_label_,
+				UiTheme::FeedbackState::kError);
+		}
+
+		UiTheme::SetFeedbackState(
+			ground_truth_label_line_edit_,
+			UiTheme::FeedbackState::kError);
 
 		ground_truth_label_line_edit_->
 			setFocus();
+
+		ground_truth_label_line_edit_->
+			selectAll();
+
+		ground_truth_label_line_edit_->
+			setAccessibleDescription(
+				error_message);
 
 		return false;
 	}
@@ -1107,10 +1496,27 @@ SaveCurrentReview() {
 			tr("质量评价失败：%1")
 			.arg(calculate_result.message);
 
+		const QString recovery_message =
+			tr("%1\n\n"
+				"当前填写内容仍然保留。"
+				"请检查质量因素后重新保存。")
+			.arg(error_message);
+
+		if (review_save_error_label_ != nullptr) {
+			review_save_error_label_->setText(
+				tr("%1 当前输入仍然保留；"
+					"请检查质量因素后重试。")
+				.arg(error_message));
+
+			UiTheme::SetFeedbackState(
+				review_save_error_label_,
+				UiTheme::FeedbackState::kError);
+		}
+
 		QMessageBox::warning(
 			this,
 			tr("无法保存确认"),
-			error_message);
+			recovery_message);
 
 		AppendLog(
 			tr("[质量][错误] sample_id=%1；%2")
@@ -1134,10 +1540,29 @@ SaveCurrentReview() {
 			tr("设置人工质量等级失败：%1")
 			.arg(manual_level_result.message);
 
+		const QString recovery_message =
+			tr("%1\n\n"
+				"当前填写内容仍然保留。"
+				"请重新选择 A–E 质量等级后保存。")
+			.arg(error_message);
+
+		if (review_save_error_label_ != nullptr) {
+			review_save_error_label_->setText(
+				tr("%1 当前输入仍然保留；"
+					"请重新选择 A–E 质量等级后重试。")
+				.arg(error_message));
+
+			UiTheme::SetFeedbackState(
+				review_save_error_label_,
+				UiTheme::FeedbackState::kError);
+		}
+
 		QMessageBox::warning(
 			this,
 			tr("无法保存确认"),
-			error_message);
+			recovery_message);
+
+		quality_level_combo_box_->setFocus();
 
 		AppendLog(
 			tr("[质量][错误] sample_id=%1；%2")
@@ -1219,16 +1644,55 @@ CreateSampleConfirmationPage() {
 
 	page_layout->setSpacing(8);
 
+	auto* page_title_label =
+		new QLabel(
+			tr("样本确认"),
+			page);
+
+	UiTheme::SetTextRole(
+		page_title_label,
+		UiTheme::TextRole::kPageTitle);
+
+	auto* page_description_label =
+		new QLabel(
+			tr("在样本表中选择记录后，"
+				"地图将同步定位。"
+				"填写人工类别和质量信息后保存确认。"),
+			page);
+
+	page_description_label->setWordWrap(true);
+
+	UiTheme::SetTextRole(
+		page_description_label,
+		UiTheme::TextRole::kSecondary);
+
+	page_layout->addWidget(
+		page_title_label);
+
+	page_layout->addWidget(
+		page_description_label);
+
 	sample_statistics_label_ =
 		new QLabel(
-			tr("样本总数：0　已确认：0　待确认：0"),
+			tr("样本总数：0　已确认：0　"
+				"精度有效：0　待确认：0"),
 			page);
+
+	UiTheme::SetTextRole(
+		sample_statistics_label_,
+		UiTheme::TextRole::kSecondary);
 
 	sample_table_widget_ =
 		new QTableWidget(page);
 
 	sample_table_widget_->setObjectName(
 		"sample_table_widget");
+
+	sample_table_widget_->setAccessibleName(
+		tr("样本导航表"));
+
+	sample_table_widget_->setAccessibleDescription(
+		tr("使用上下方向键选择样本，地图将同步定位。"));
 
 	sample_table_widget_->setColumnCount(10);
 
@@ -1256,21 +1720,97 @@ CreateSampleConfirmationPage() {
 
 	sample_table_widget_->setSortingEnabled(false);
 	sample_table_widget_->setAlternatingRowColors(true);
-	sample_table_widget_->setMinimumHeight(260);
-	sample_table_widget_->horizontalHeader()->
-		setSectionResizeMode(
-			QHeaderView::ResizeToContents);
+	sample_table_widget_->setWordWrap(false);
+	sample_table_widget_->setTextElideMode(
+		Qt::ElideRight);
 
-	sample_table_widget_->horizontalHeader()->
-		setStretchLastSection(true);
+	sample_table_widget_->setHorizontalScrollMode(
+		QAbstractItemView::ScrollPerPixel);
+	sample_table_widget_->setVerticalScrollMode(
+		QAbstractItemView::ScrollPerPixel);
+
+	sample_table_widget_->setTabKeyNavigation(false);
+	sample_table_widget_->setMinimumHeight(220);
+
+	sample_table_widget_->verticalHeader()->
+		setVisible(false);
+
+	sample_table_widget_->verticalHeader()->
+		setDefaultSectionSize(32);
+
+	auto* sample_header =
+		sample_table_widget_->horizontalHeader();
+
+	sample_header->setStretchLastSection(false);
+	sample_header->setMinimumSectionSize(56);
+
+	// 编号。
+	sample_header->setSectionResizeMode(
+		0,
+		QHeaderView::Fixed);
+	sample_table_widget_->setColumnWidth(0, 64);
+
+	// X、Y 坐标允许人工调整。
+	sample_header->setSectionResizeMode(
+		1,
+		QHeaderView::Interactive);
+	sample_table_widget_->setColumnWidth(1, 104);
+
+	sample_header->setSectionResizeMode(
+		2,
+		QHeaderView::Interactive);
+	sample_table_widget_->setColumnWidth(2, 104);
+
+	// 抽样方法吸收剩余空间。
+	sample_header->setSectionResizeMode(
+		3,
+		QHeaderView::Stretch);
+
+	// 分层编号可能是字符串，允许用户调整。
+	sample_header->setSectionResizeMode(
+		4,
+		QHeaderView::Interactive);
+	sample_table_widget_->setColumnWidth(4, 96);
+
+	// 群编号可能是字符串，允许用户调整。
+	sample_header->setSectionResizeMode(
+		5,
+		QHeaderView::Interactive);
+	sample_table_widget_->setColumnWidth(5, 88);
+
+	// 原分类。
+	sample_header->setSectionResizeMode(
+		6,
+		QHeaderView::Fixed);
+	sample_table_widget_->setColumnWidth(6, 78);
+
+	// 人工类别。
+	sample_header->setSectionResizeMode(
+		7,
+		QHeaderView::Fixed);
+	sample_table_widget_->setColumnWidth(7, 82);
+
+	// 确认状态。
+	sample_header->setSectionResizeMode(
+		8,
+		QHeaderView::Fixed);
+	sample_table_widget_->setColumnWidth(8, 96);
+
+	// 质量等级。
+	sample_header->setSectionResizeMode(
+		9,
+		QHeaderView::Fixed);
+	sample_table_widget_->setColumnWidth(9, 80);
 
 	auto* details_group_box =
 		new QGroupBox(
-			tr("当前样本"),
+			tr("基础信息（只读）"),
 			page);
 
 	auto* details_layout =
 		new QFormLayout(details_group_box);
+
+	ConfigureReviewFormLayout(details_layout);
 
 	selected_sample_id_label_ =
 		new QLabel(tr("未选择"), details_group_box);
@@ -1283,6 +1823,31 @@ CreateSampleConfirmationPage() {
 
 	selected_classified_label_ =
 		new QLabel(tr("-"), details_group_box);
+
+	sample_value_error_label_ =
+		new QLabel(details_group_box);
+
+	sample_value_error_label_->setWordWrap(true);
+
+	UiTheme::SetFeedbackState(
+		sample_value_error_label_,
+		UiTheme::FeedbackState::kNone);
+
+	selected_sample_id_label_->
+		setTextInteractionFlags(
+			Qt::TextSelectableByMouse);
+
+	selected_coordinate_label_->
+		setTextInteractionFlags(
+			Qt::TextSelectableByMouse);
+
+	selected_method_label_->
+		setTextInteractionFlags(
+			Qt::TextSelectableByMouse);
+
+	selected_classified_label_->
+		setTextInteractionFlags(
+			Qt::TextSelectableByMouse);
 
 	details_layout->addRow(
 		tr("编号："),
@@ -1297,19 +1862,64 @@ CreateSampleConfirmationPage() {
 		selected_method_label_);
 
 	details_layout->addRow(
-		tr("classified_label："),
+		tr("原分类："),
 		selected_classified_label_);
 
-	auto* review_group_box =
+	details_layout->addRow(
+		QString(),
+		sample_value_error_label_);
+
+	auto* classification_group_box =
 		new QGroupBox(
-			tr("人工确认"),
+			tr("人工类别"),
 			page);
 
-	auto* review_layout =
-		new QFormLayout(review_group_box);
+	auto* classification_layout =
+		new QFormLayout(
+			classification_group_box);
+
+	auto* review_status_group_box =
+		new QGroupBox(
+			tr("确认状态"),
+			page);
+
+	auto* review_status_layout =
+		new QFormLayout(
+			review_status_group_box);
+
+	ConfigureReviewFormLayout(
+		classification_layout);
+
+	ConfigureReviewFormLayout(
+		review_status_layout);
+
+	auto* quality_group_box =
+		new QGroupBox(
+			tr("质量因素与评价"),
+			page);
+
+	auto* quality_layout =
+		new QFormLayout(
+			quality_group_box);
+
+	auto* reviewer_group_box =
+		new QGroupBox(
+			tr("审核人和备注"),
+			page);
+
+	auto* reviewer_layout =
+		new QFormLayout(
+			reviewer_group_box);
+
+	ConfigureReviewFormLayout(
+		quality_layout);
+
+	ConfigureReviewFormLayout(
+		reviewer_layout);
 
 	ground_truth_label_line_edit_ =
-		new QLineEdit(review_group_box);
+		new QLineEdit(
+			classification_group_box);
 
 	ground_truth_label_line_edit_->setValidator(
 		new QIntValidator(
@@ -1317,36 +1927,68 @@ CreateSampleConfirmationPage() {
 			std::numeric_limits<int>::max(),
 			ground_truth_label_line_edit_));
 
+	ground_truth_label_error_label_ =
+		new QLabel(
+			classification_group_box);
+
+	ground_truth_label_error_label_->setWordWrap(
+		true);
+
+	UiTheme::SetTextRole(
+		ground_truth_label_error_label_,
+		UiTheme::TextRole::kCaption);
+
+	UiTheme::SetFeedbackState(
+		ground_truth_label_error_label_,
+		UiTheme::FeedbackState::kNone);
+
 	review_status_combo_box_ =
-		new QComboBox(review_group_box);
+		new QComboBox(
+			review_status_group_box);
 
 	review_status_combo_box_->addItem(
-		tr("Pending"),
+		ReviewStatusIcon(
+			review_status_combo_box_->style(),
+			sampling::ReviewStatus::kPending),
+		ReviewStatusDisplayText(
+			sampling::ReviewStatus::kPending),
 		static_cast<int>(
 			sampling::ReviewStatus::kPending));
 
 	review_status_combo_box_->addItem(
-		tr("Accepted"),
+		ReviewStatusIcon(
+			review_status_combo_box_->style(),
+			sampling::ReviewStatus::kAccepted),
+		ReviewStatusDisplayText(
+			sampling::ReviewStatus::kAccepted),
 		static_cast<int>(
 			sampling::ReviewStatus::kAccepted));
 
 	review_status_combo_box_->addItem(
-		tr("Rejected"),
+		ReviewStatusIcon(
+			review_status_combo_box_->style(),
+			sampling::ReviewStatus::kRejected),
+		ReviewStatusDisplayText(
+			sampling::ReviewStatus::kRejected),
 		static_cast<int>(
 			sampling::ReviewStatus::kRejected));
 
 	review_status_combo_box_->addItem(
-		tr("Uncertain"),
+		ReviewStatusIcon(
+			review_status_combo_box_->style(),
+			sampling::ReviewStatus::kUncertain),
+		ReviewStatusDisplayText(
+			sampling::ReviewStatus::kUncertain),
 		static_cast<int>(
 			sampling::ReviewStatus::kUncertain));
 
 	quality_score_label_ =
 		new QLabel(
 			tr("60"),
-			review_group_box);
+			quality_group_box);
 
 	confidence_combo_box_ =
-		new QComboBox(review_group_box);
+		new QComboBox(quality_group_box);
 
 	confidence_combo_box_->addItem(
 		tr("一般或未指定"),
@@ -1357,7 +1999,7 @@ CreateSampleConfirmationPage() {
 		true);
 
 	image_condition_combo_box_ =
-		new QComboBox(review_group_box);
+		new QComboBox(quality_group_box);
 
 	image_condition_combo_box_->addItem(
 		tr("一般或不清晰"),
@@ -1368,7 +2010,7 @@ CreateSampleConfirmationPage() {
 		true);
 
 	location_condition_combo_box_ =
-		new QComboBox(review_group_box);
+		new QComboBox(quality_group_box);
 
 	location_condition_combo_box_->addItem(
 		tr("普通位置"),
@@ -1385,20 +2027,20 @@ CreateSampleConfirmationPage() {
 	consistent_evidence_check_box_ =
 		new QCheckBox(
 			tr("多源证据一致（+10）"),
-			review_group_box);
+			quality_group_box);
 
 	severe_issue_check_box_ =
 		new QCheckBox(
 			tr("严重问题或样本不可用（-30）"),
-			review_group_box);
+			quality_group_box);
 
 	calculate_quality_button_ =
 		new QPushButton(
 			tr("自动计算质量"),
-			review_group_box);
+			quality_group_box);
 
 	quality_level_combo_box_ =
-		new QComboBox(review_group_box);
+		new QComboBox(quality_group_box);
 
 	const QVector<sampling::QualityLevel>
 		quality_levels = {
@@ -1412,6 +2054,9 @@ CreateSampleConfirmationPage() {
 	for (sampling::QualityLevel quality_level :
 	quality_levels) {
 		quality_level_combo_box_->addItem(
+			QualityLevelIcon(
+				quality_level_combo_box_->style(),
+				quality_level),
 			sampling::QualityLevelToString(
 				quality_level),
 			static_cast<int>(quality_level));
@@ -1425,7 +2070,7 @@ CreateSampleConfirmationPage() {
 				"C（60–74）：一般可靠，建议复核。\n"
 				"D（40–59）：不太可靠，不建议直接用于正式评价。\n"
 				"E（0–39）：不可用，应从精度评价中排除。"),
-			review_group_box);
+			quality_group_box);
 
 	quality_level_help_label_->setWordWrap(true);
 
@@ -1438,59 +2083,67 @@ CreateSampleConfirmationPage() {
 		UiTheme::SurfaceRole::kAlternate);
 
 	reviewer_line_edit_ =
-		new QLineEdit(review_group_box);
+		new QLineEdit(
+			reviewer_group_box);
 
 	review_note_text_edit_ =
-		new QPlainTextEdit(review_group_box);
+		new QPlainTextEdit(
+			reviewer_group_box);
 
 	review_note_text_edit_->setMaximumHeight(90);
 
-	review_layout->addRow(
-		tr("ground_truth_label："),
+	review_note_text_edit_->setTabChangesFocus(true);
+
+	classification_layout->addRow(
+		tr("人工类别："),
 		ground_truth_label_line_edit_);
 
-	review_layout->addRow(
-		tr("review_status："),
+	classification_layout->addRow(
+		QString(),
+		ground_truth_label_error_label_);
+
+	review_status_layout->addRow(
+		tr("状态："),
 		review_status_combo_box_);
 
-	review_layout->addRow(
-		tr("quality_score："),
+	quality_layout->addRow(
+		tr("质量分数（自动计算）："),
 		quality_score_label_);
 
-	review_layout->addRow(
+	quality_layout->addRow(
 		tr("人工置信度："),
 		confidence_combo_box_);
 
-	review_layout->addRow(
+	quality_layout->addRow(
 		tr("参考影像条件："),
 		image_condition_combo_box_);
 
-	review_layout->addRow(
+	quality_layout->addRow(
 		tr("样本位置条件："),
 		location_condition_combo_box_);
 
-	review_layout->addRow(
+	quality_layout->addRow(
 		consistent_evidence_check_box_);
 
-	review_layout->addRow(
+	quality_layout->addRow(
 		severe_issue_check_box_);
 
-	review_layout->addRow(
+	quality_layout->addRow(
 		calculate_quality_button_);
 
-	review_layout->addRow(
-		tr("quality_level："),
+	quality_layout->addRow(
+		tr("质量等级："),
 		quality_level_combo_box_);
 
-	review_layout->addRow(
+	quality_layout->addRow(
 		quality_level_help_label_);
 
-	review_layout->addRow(
-		tr("reviewer："),
+	reviewer_layout->addRow(
+		tr("审核人："),
 		reviewer_line_edit_);
 
-	review_layout->addRow(
-		tr("note："),
+	reviewer_layout->addRow(
+		tr("备注："),
 		review_note_text_edit_);
 
 	auto* review_history_group_box =
@@ -1502,9 +2155,33 @@ CreateSampleConfirmationPage() {
 		new QVBoxLayout(
 			review_history_group_box);
 
+	toggle_review_history_button_ =
+		new QPushButton(
+			tr("展开确认历史（0）"),
+			review_history_group_box);
+
+	toggle_review_history_button_->setCheckable(true);
+	toggle_review_history_button_->setChecked(false);
+	toggle_review_history_button_->setEnabled(false);
+
+	UiTheme::SetControlRole(
+		toggle_review_history_button_,
+		UiTheme::ControlRole::kText);
+
+	review_history_layout->addWidget(
+		toggle_review_history_button_,
+		0,
+		Qt::AlignLeft);
+
 	review_history_table_widget_ =
 		new QTableWidget(
 			review_history_group_box);
+	review_history_table_widget_->setAccessibleName(
+		tr("确认历史表"));
+
+	review_history_table_widget_->setAccessibleDescription(
+		tr("只读历史记录表。"
+			"可使用方向键浏览，按 Tab 键离开表格。"));
 
 	review_history_table_widget_->setColumnCount(8);
 
@@ -1528,50 +2205,117 @@ CreateSampleConfirmationPage() {
 		setSelectionBehavior(
 			QAbstractItemView::SelectRows);
 
+	// 历史表允许键盘选择和浏览，但不能编辑。
 	review_history_table_widget_->
 		setSelectionMode(
-			QAbstractItemView::NoSelection);
+			QAbstractItemView::SingleSelection);
 
 	review_history_table_widget_->
 		setAlternatingRowColors(true);
 
 	review_history_table_widget_->
+		setWordWrap(false);
+
+	review_history_table_widget_->
+		setTabKeyNavigation(false);
+
+	review_history_table_widget_->
+		setTextElideMode(
+			Qt::ElideRight);
+
+	review_history_table_widget_->
 		verticalHeader()->setVisible(false);
 
 	review_history_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
-			QHeaderView::ResizeToContents);
+		verticalHeader()->setDefaultSectionSize(32);
+
+	auto* history_header =
+		review_history_table_widget_->
+		horizontalHeader();
+
+	history_header->setStretchLastSection(false);
+
+	history_header->setSectionResizeMode(
+		QHeaderView::ResizeToContents);
+
+	history_header->setSectionResizeMode(
+		6,
+		QHeaderView::Interactive);
+
+	history_header->setSectionResizeMode(
+		7,
+		QHeaderView::Stretch);
 
 	review_history_table_widget_->
-		horizontalHeader()->setStretchLastSection(
-			true);
+		setColumnWidth(6, 150);
 
 	review_history_table_widget_->
-		setMinimumHeight(180);
+		setMinimumHeight(160);
+
+	review_history_table_widget_->
+		setMaximumHeight(220);
+
+	review_history_table_widget_->setVisible(false);
 
 	review_history_layout->addWidget(
 		review_history_table_widget_);
 
-	sample_value_error_label_ =
+	review_save_error_label_ =
 		new QLabel(page);
 
-	sample_value_error_label_->setWordWrap(true);
+	review_save_error_label_->setWordWrap(true);
 
 	UiTheme::SetFeedbackState(
-		sample_value_error_label_,
+		review_save_error_label_,
 		UiTheme::FeedbackState::kNone);
 
 	auto* button_layout =
 		new QHBoxLayout();
 
 	previous_sample_button_ =
-		new QPushButton(tr("上一条"), page);
+		new QPushButton(page);
 
 	next_sample_button_ =
-		new QPushButton(tr("下一条"), page);
+		new QPushButton(page);
 
 	save_review_button_ =
-		new QPushButton(tr("保存确认"), page);
+		new QPushButton(page);
+
+	const QKeySequence previous_shortcut(
+		Qt::ALT | Qt::Key_Left);
+
+	const QKeySequence next_shortcut(
+		Qt::ALT | Qt::Key_Right);
+
+	const QKeySequence save_shortcut(
+		Qt::CTRL | Qt::Key_Return);
+
+	previous_sample_button_->setShortcut(
+		previous_shortcut);
+
+	next_sample_button_->setShortcut(
+		next_shortcut);
+
+	save_review_button_->setShortcut(
+		save_shortcut);
+
+	previous_sample_button_->setText(
+		tr("上一条（%1）")
+		.arg(
+			previous_shortcut.toString(
+				QKeySequence::NativeText)));
+
+	next_sample_button_->setText(
+		tr("下一条（%1）")
+		.arg(
+			next_shortcut.toString(
+				QKeySequence::NativeText)));
+
+	save_review_button_->setText(
+		tr("保存确认（%1）")
+		.arg(
+			save_shortcut.toString(
+				QKeySequence::NativeText)));
 
 	UiTheme::SetControlRole(
 		previous_sample_button_,
@@ -1596,23 +2340,93 @@ CreateSampleConfirmationPage() {
 	button_layout->addWidget(
 		save_review_button_);
 
-	auto* lower_widget = new QWidget(page);
-	auto* lower_layout = new QVBoxLayout(lower_widget);
+	auto* lower_widget =
+		new QWidget(page);
 
-	lower_layout->setContentsMargins(0, 0, 0, 0);
+	auto* lower_layout =
+		new QVBoxLayout(lower_widget);
+
+	lower_layout->setContentsMargins(
+		0, 0, 0, 0);
+
 	lower_layout->setSpacing(8);
 
-	lower_layout->addWidget(details_group_box);
-	lower_layout->addWidget(review_group_box);
-	lower_layout->addWidget(review_history_group_box);
-	lower_layout->addWidget(sample_value_error_label_);
-	lower_layout->addLayout(button_layout);
+	lower_layout->addWidget(
+		details_group_box);
+
+	lower_layout->addWidget(
+		classification_group_box);
+
+	lower_layout->addWidget(
+		review_status_group_box);
+
+	lower_layout->addWidget(
+		quality_group_box);
+
+	lower_layout->addWidget(
+		reviewer_group_box);
+
+	lower_layout->addStretch();
 
 	auto* lower_scroll_area =
 		new QScrollArea(page);
 
 	lower_scroll_area->setWidgetResizable(true);
-	lower_scroll_area->setWidget(lower_widget);
+	lower_scroll_area->setFrameShape(
+		QFrame::NoFrame);
+
+	lower_scroll_area->
+		setHorizontalScrollBarPolicy(
+			Qt::ScrollBarAsNeeded);
+
+	lower_scroll_area->setWidget(
+		lower_widget);
+
+	// QStackedWidget 的第二页就是实际编辑器。
+	sample_review_editor_widget_ =
+		lower_scroll_area;
+
+	sample_review_stack_ =
+		new QStackedWidget(page);
+
+	sample_review_empty_state_label_ =
+		new QLabel(
+			tr("尚未选择样本。\n"
+				"请在上方样本表中选择一条记录，"
+				"地图将同步定位到该样本。"),
+			sample_review_stack_);
+
+	sample_review_empty_state_label_->
+		setAlignment(Qt::AlignCenter);
+
+	sample_review_empty_state_label_->
+		setWordWrap(true);
+
+	UiTheme::SetTextRole(
+		sample_review_empty_state_label_,
+		UiTheme::TextRole::kSecondary);
+
+	UiTheme::SetSurfaceRole(
+		sample_review_empty_state_label_,
+		UiTheme::SurfaceRole::kAlternate);
+
+	sample_review_stack_->addWidget(
+		sample_review_empty_state_label_);
+
+	sample_review_stack_->addWidget(
+		lower_scroll_area);
+
+	sample_review_stack_->setCurrentWidget(
+		sample_review_empty_state_label_);
+
+	selected_sample_context_label_ =
+		new QLabel(
+			tr("当前未选择样本"),
+			page);
+
+	UiTheme::SetTextRole(
+		selected_sample_context_label_,
+		UiTheme::TextRole::kSectionTitle);
 
 	page_layout->addWidget(
 		sample_statistics_label_);
@@ -1622,13 +2436,59 @@ CreateSampleConfirmationPage() {
 		3);
 
 	page_layout->addWidget(
-		lower_scroll_area,
+		selected_sample_context_label_);
+
+	page_layout->addWidget(
+		sample_review_stack_,
 		2);
+
+	// 保存错误靠近保存操作。
+	page_layout->addWidget(
+		review_save_error_label_);
+
+	// 导航和保存操作不放进滚动区，始终可见。
+	page_layout->addLayout(
+		button_layout);
+
+	// 历史表位于表单滚动区之外，
+	// 避免 QScrollArea 嵌套 QTableWidget。
+	page_layout->addWidget(
+		review_history_group_box);
 
 	sample_confirmation_page_index_ =
 		task_tab_widget_->addTab(
 			page,
 			tr("样本确认"));
+
+	connect(
+		toggle_review_history_button_,
+		&QPushButton::toggled,
+		this,
+		[this](bool expanded) {
+			if (review_history_table_widget_ ==
+				nullptr) {
+				return;
+			}
+
+			review_history_table_widget_->
+				setVisible(expanded);
+
+			if (expanded &&
+				review_history_table_widget_->rowCount() > 0) {
+				review_history_table_widget_->
+					scrollToBottom();
+			}
+
+			const int history_count =
+				task_state_.review_records.size();
+
+			toggle_review_history_button_->setText(
+				expanded
+				? tr("收起确认历史（%1）")
+				.arg(history_count)
+				: tr("展开确认历史（%1）")
+				.arg(history_count));
+		});
 
 	connect(
 		sample_table_widget_,
@@ -1664,6 +2524,7 @@ CreateSampleConfirmationPage() {
 		&QLineEdit::textChanged,
 		this,
 		[this](const QString&) {
+			ClearReviewValidationFeedback();
 			MarkReviewFormDirty();
 		});
 
@@ -1672,6 +2533,7 @@ CreateSampleConfirmationPage() {
 		&QLineEdit::textChanged,
 		this,
 		[this](const QString&) {
+			ClearReviewSaveFeedback();
 			MarkReviewFormDirty();
 		});
 
@@ -1679,8 +2541,10 @@ CreateSampleConfirmationPage() {
 		review_note_text_edit_,
 		&QPlainTextEdit::textChanged,
 		this,
-		&RemoteSamplingValidator::
-		MarkReviewFormDirty);
+		[this]() {
+			ClearReviewSaveFeedback();
+			MarkReviewFormDirty();
+		});
 
 	connect(
 		review_status_combo_box_,
@@ -1688,14 +2552,17 @@ CreateSampleConfirmationPage() {
 			&QComboBox::currentIndexChanged),
 		this,
 		[this](int) {
+			ClearReviewSaveFeedback();
 			MarkReviewFormDirty();
 		});
+
 	connect(
 		confidence_combo_box_,
 		QOverload<int>::of(
 			&QComboBox::currentIndexChanged),
 		this,
 		[this](int) {
+			ClearReviewSaveFeedback();
 			HandleCalculateQuality();
 		});
 
@@ -1705,6 +2572,7 @@ CreateSampleConfirmationPage() {
 			&QComboBox::currentIndexChanged),
 		this,
 		[this](int) {
+			ClearReviewSaveFeedback();
 			HandleCalculateQuality();
 		});
 
@@ -1714,6 +2582,7 @@ CreateSampleConfirmationPage() {
 			&QComboBox::currentIndexChanged),
 		this,
 		[this](int) {
+			ClearReviewSaveFeedback();
 			HandleCalculateQuality();
 		});
 
@@ -1722,6 +2591,7 @@ CreateSampleConfirmationPage() {
 		&QCheckBox::toggled,
 		this,
 		[this](bool) {
+			ClearReviewSaveFeedback();
 			HandleCalculateQuality();
 		});
 
@@ -1730,6 +2600,7 @@ CreateSampleConfirmationPage() {
 		&QCheckBox::toggled,
 		this,
 		[this](bool) {
+			ClearReviewSaveFeedback();
 			HandleCalculateQuality();
 		});
 
@@ -1737,16 +2608,69 @@ CreateSampleConfirmationPage() {
 		calculate_quality_button_,
 		&QPushButton::clicked,
 		this,
-		&RemoteSamplingValidator::
-		HandleCalculateQuality);
+		[this]() {
+			ClearReviewSaveFeedback();
+			HandleCalculateQuality();
+		});
+
 	connect(
 		quality_level_combo_box_,
 		QOverload<int>::of(
 			&QComboBox::currentIndexChanged),
 		this,
 		[this](int) {
+			ClearReviewSaveFeedback();
 			MarkReviewFormDirty();
 		});
 
+	QWidget::setTabOrder(
+		sample_table_widget_,
+		ground_truth_label_line_edit_);
+	QWidget::setTabOrder(
+		ground_truth_label_line_edit_,
+		review_status_combo_box_);
+	QWidget::setTabOrder(
+		review_status_combo_box_,
+		confidence_combo_box_);
+	QWidget::setTabOrder(
+		confidence_combo_box_,
+		image_condition_combo_box_);
+	QWidget::setTabOrder(
+		image_condition_combo_box_,
+		location_condition_combo_box_);
+	QWidget::setTabOrder(
+		location_condition_combo_box_,
+		consistent_evidence_check_box_);
+	QWidget::setTabOrder(
+		consistent_evidence_check_box_,
+		severe_issue_check_box_);
+	QWidget::setTabOrder(
+		severe_issue_check_box_,
+		calculate_quality_button_);
+	QWidget::setTabOrder(
+		calculate_quality_button_,
+		quality_level_combo_box_);
+	QWidget::setTabOrder(
+		quality_level_combo_box_,
+		reviewer_line_edit_);
+	QWidget::setTabOrder(
+		reviewer_line_edit_,
+		review_note_text_edit_);
+	QWidget::setTabOrder(
+		review_note_text_edit_,
+		previous_sample_button_);
+	QWidget::setTabOrder(
+		previous_sample_button_,
+		next_sample_button_);
+	QWidget::setTabOrder(
+		next_sample_button_,
+		save_review_button_);
+	QWidget::setTabOrder(
+		save_review_button_,
+		toggle_review_history_button_);
+
+	QWidget::setTabOrder(
+		toggle_review_history_button_,
+		review_history_table_widget_);
 	ClearSelectedSample();
 }

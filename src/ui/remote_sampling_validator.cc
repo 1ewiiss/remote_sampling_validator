@@ -89,7 +89,7 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 		&RemoteSamplingValidator::
 		HandleStudyAreaLoadRequested);
 
-	setMinimumSize(1100, 700);
+	setMinimumSize(1024, 680);
 	resize(1440, 900);
 
 	CreateActions();

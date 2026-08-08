@@ -93,6 +93,15 @@ CreateBatchProcessingPage() {
 			tr("清空未运行任务"),
 			page);
 
+	add_batch_task_button_->setObjectName(
+		"add_batch_task_button");
+
+	remove_batch_task_button_->setObjectName(
+		"remove_batch_task_button");
+
+	clear_queued_batch_tasks_button_->setObjectName(
+		"clear_queued_batch_tasks_button");
+
 	UiTheme::SetControlRole(
 		add_batch_task_button_,
 		UiTheme::ControlRole::kSecondary);
@@ -231,7 +240,7 @@ CreateBatchProcessingPage() {
 
 	auto* run_button_layout =
 		new QHBoxLayout();
-
+	
 	start_batch_tasks_button_ =
 		new QPushButton(
 			tr("开始执行"),
@@ -246,6 +255,15 @@ CreateBatchProcessingPage() {
 		new QPushButton(
 			tr("查看错误详情"),
 			page);
+
+	start_batch_tasks_button_->setObjectName(
+		"start_batch_tasks_button");
+
+	retry_failed_batch_tasks_button_->setObjectName(
+		"retry_failed_batch_tasks_button");
+
+	show_batch_error_button_->setObjectName(
+		"show_batch_error_button");
 
 	UiTheme::SetControlRole(
 		start_batch_tasks_button_,
@@ -1456,9 +1474,13 @@ UpdateBatchButtons() {
 			!is_batch_running_ &&
 			!is_sampling_busy_);
 	}
-
 	if (sampling_parameter_stack_ != nullptr) {
 		sampling_parameter_stack_->setEnabled(
+			!is_batch_running_ &&
+			!is_sampling_busy_);
+	}
+	if (sampling_preview_stack_ != nullptr) {
+		sampling_preview_stack_->setEnabled(
 			!is_batch_running_ &&
 			!is_sampling_busy_);
 	}

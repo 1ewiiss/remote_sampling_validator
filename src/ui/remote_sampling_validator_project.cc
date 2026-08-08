@@ -36,6 +36,7 @@ void RemoteSamplingValidator::SetDirty(
     bool dirty) {
     is_dirty_ = dirty;
     UpdateWindowTitle();
+    RefreshTaskHomePage();
 }
 
 void RemoteSamplingValidator::
@@ -124,7 +125,7 @@ SaveTaskToFile(
 
     current_project_path_ =
         normalized_path;
-
+    has_active_task_ = true;
     SetDirty(false);
 
     AppendLog(
@@ -222,7 +223,7 @@ HandleNewTask() {
 
     task_state_ =
         std::move(next_state);
-
+    has_active_task_ = true;
     // ResetTaskUi() 执行时 task_state_ 还是旧任务，
     // 新状态提交后必须再刷新一次按钮和报告页。
     RefreshAccuracyEvaluationPage();
@@ -371,7 +372,7 @@ HandleOpenTask() {
 
     current_project_path_ =
         absolute_path;
-
+    has_active_task_ = true;
     SetDirty(false);
 
     AppendLog(
@@ -680,39 +681,20 @@ ResetTaskUi() {
     study_area_layer_item_ = nullptr;
     sample_points_layer_item_ = nullptr;
 
-    const auto reset_metadata_tree =
-        [this](
-            QTreeWidget* tree,
-            const QString& message) {
-                if (tree == nullptr) {
-                    return;
-                }
-
-                tree->clear();
-
-                auto* item =
-                    new QTreeWidgetItem(tree);
-
-                item->setText(
-                    0,
-                    tr("状态"));
-
-                item->setText(
-                    1,
-                    message);
-        };
-
-    reset_metadata_tree(
+    SetMetadataTreeEmptyState(
         classification_metadata_tree_widget_,
-        tr("尚未加载分类图"));
+        tr("未加载。请点击工具栏“分类图”，"
+            "或使用“数据 > 添加分类图”。"));
 
-    reset_metadata_tree(
+    SetMetadataTreeEmptyState(
         study_area_metadata_tree_widget_,
-        tr("尚未加载研究区"));
+        tr("未加载。请先加载分类图，"
+            "再点击工具栏“研究区”。"));
 
-    reset_metadata_tree(
+    SetMetadataTreeEmptyState(
         sample_metadata_tree_widget_,
-        tr("尚未导入样本点"));
+        tr("未导入。可在“抽样设计”中生成样本，"
+            "或使用“数据 > 导入样本点”。"));
 
     if (fit_classification_action_ !=
         nullptr) {
@@ -823,21 +805,10 @@ ClearSamplesAndReport(
         sample_points_layer_item_ = nullptr;
     }
 
-    if (sample_metadata_tree_widget_ != nullptr) {
-        sample_metadata_tree_widget_->clear();
-
-        auto* status_item =
-            new QTreeWidgetItem(
-                sample_metadata_tree_widget_);
-
-        status_item->setText(
-            0,
-            tr("状态"));
-
-        status_item->setText(
-            1,
-            tr("尚未导入或生成样本点"));
-    }
+    SetMetadataTreeEmptyState(
+        sample_metadata_tree_widget_,
+        tr("当前没有样本。可在“抽样设计”中重新生成，"
+            "或使用“数据 > 导入样本点”。"));
 
     if (export_sample_points_action_ != nullptr) {
         export_sample_points_action_->
@@ -882,21 +853,9 @@ ClearStudyAreaAndDependentState(
         study_area_layer_item_ = nullptr;
     }
 
-    if (study_area_metadata_tree_widget_ != nullptr) {
-        study_area_metadata_tree_widget_->clear();
-
-        auto* status_item =
-            new QTreeWidgetItem(
-                study_area_metadata_tree_widget_);
-
-        status_item->setText(
-            0,
-            tr("状态"));
-
-        status_item->setText(
-            1,
-            tr("尚未加载研究区"));
-    }
+    SetMetadataTreeEmptyState(
+        study_area_metadata_tree_widget_,
+        tr("研究区已清理。请重新点击工具栏“研究区”加载。"));
 
     if (fit_study_area_action_ != nullptr) {
         fit_study_area_action_->setEnabled(false);

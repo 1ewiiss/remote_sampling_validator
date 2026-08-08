@@ -8,39 +8,255 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
+#include <QtCore/QRect>
+#include <QtCore/QSize>
+#include <QtGui/QPalette>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFileInfo>
-#include <QtWidgets/QApplication>
-#include <QtWidgets/QStatusBar>
-#include <QtWidgets/QTreeWidget>
-#include <QtWidgets/QHBoxLayout>
-#include <QtWidgets/QScrollArea>
-#include <QtWidgets/QSizePolicy>
-#include <QtWidgets/QWidget>
+#include <QtCore/QMargins>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSignalBlocker>
-#include <QtGui/QIntValidator>
+#include <QtGui/QPaintEvent>
+#include <QtGui/QPainter>
+#include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QGroupBox>
 #include <QtWidgets/QHeaderView>
+#include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QProgressBar>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStatusBar>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QStyleOption>
 #include <QtWidgets/QTableWidget>
+#include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QVBoxLayout>
+#include <QtWidgets/QWidget>
+#include <QtGui/QFontMetrics>
+
+namespace {
+
+	constexpr int kSamplingParameterMinimumHeight = 300;
+	constexpr int kSamplingPreviewMinimumHeight = 220;
+	constexpr int kSamplingSummaryPathMaximumWidth = 220;
+
+	class ElidedPathLineEdit final : public QLineEdit {
+	public:
+		explicit ElidedPathLineEdit(
+			QWidget* parent = nullptr)
+			: QLineEdit(parent) {
+			setReadOnly(true);
+
+			connect(
+				this,
+				&QLineEdit::textChanged,
+				this,
+				[this](const QString& path) {
+					setToolTip(
+						QDir::toNativeSeparators(path));
+				});
+		}
+
+		QSize minimumSizeHint() const override {
+			QSize hint = QLineEdit::minimumSizeHint();
+			hint.setWidth(0);
+			return hint;
+		}
+
+	protected:
+		void paintEvent(QPaintEvent* event) override {
+			// 获得键盘焦点时使用 QLineEdit 原生绘制，
+			// 保留光标、选择和复制能力。
+			if (hasFocus() || text().isEmpty()) {
+				QLineEdit::paintEvent(event);
+				return;
+			}
+
+			Q_UNUSED(event);
+
+			QStyleOptionFrame option;
+			initStyleOption(&option);
+
+			QPainter painter(this);
+
+			style()->drawPrimitive(
+				QStyle::PE_PanelLineEdit,
+				&option,
+				&painter,
+				this);
+
+			QRect text_rect =
+				style()->subElementRect(
+					QStyle::SE_LineEditContents,
+					&option,
+					this);
+
+			const QMargins margins = textMargins();
+
+			text_rect.adjust(
+				margins.left(),
+				margins.top(),
+				-margins.right(),
+				-margins.bottom());
+
+			const QString display_text =
+				fontMetrics().elidedText(
+					QDir::toNativeSeparators(text()),
+					Qt::ElideMiddle,
+					qMax(0, text_rect.width()));
+
+			const QPalette::ColorGroup color_group =
+				!isEnabled()
+				? QPalette::Disabled
+				: isActiveWindow()
+				? QPalette::Active
+				: QPalette::Inactive;
+
+			painter.setPen(
+				palette().color(
+					color_group,
+					QPalette::Text));
+
+			painter.drawText(
+				text_rect,
+				Qt::AlignLeft | Qt::AlignVCenter,
+				display_text);
+		}
+	};
+
+	void ConfigureSamplingFormLayout(
+		QFormLayout* layout) {
+		if (layout == nullptr) {
+			return;
+		}
+
+		layout->setContentsMargins(0, 0, 0, 0);
+		layout->setHorizontalSpacing(16);
+		layout->setVerticalSpacing(10);
+
+		layout->setFieldGrowthPolicy(
+			QFormLayout::AllNonFixedFieldsGrow);
+
+		layout->setRowWrapPolicy(
+			QFormLayout::WrapLongRows);
+
+		layout->setLabelAlignment(
+			Qt::AlignLeft | Qt::AlignVCenter);
+	}
+
+	QWidget* CreateSamplingField(
+		QWidget* parent,
+		QWidget* editor,
+		const QString& unit,
+		QLabel** error_label) {
+		auto* container = new QWidget(parent);
+
+		auto* container_layout =
+			new QVBoxLayout(container);
+
+		container_layout->setContentsMargins(
+			0, 0, 0, 0);
+
+		container_layout->setSpacing(4);
+
+		auto* editor_row = new QWidget(container);
+
+		auto* editor_layout =
+			new QHBoxLayout(editor_row);
+
+		editor_layout->setContentsMargins(
+			0, 0, 0, 0);
+
+		editor_layout->setSpacing(8);
+		editor_layout->addWidget(editor, 1);
+
+		if (!unit.isEmpty()) {
+			auto* unit_label =
+				new QLabel(unit, editor_row);
+
+			UiTheme::SetTextRole(
+				unit_label,
+				UiTheme::TextRole::kSecondary);
+
+			editor_layout->addWidget(unit_label);
+		}
+
+		auto* feedback_label =
+			new QLabel(container);
+
+		feedback_label->setWordWrap(true);
+		feedback_label->setVisible(false);
+
+		UiTheme::SetTextRole(
+			feedback_label,
+			UiTheme::TextRole::kCaption);
+
+		container_layout->addWidget(editor_row);
+		container_layout->addWidget(feedback_label);
+
+		if (error_label != nullptr) {
+			*error_label = feedback_label;
+		}
+
+		return container;
+	}
+
+	void AddSamplingFormRow(
+		QFormLayout* layout,
+		const QString& label_text,
+		QWidget* buddy,
+		QWidget* field_widget) {
+		auto* label = new QLabel(label_text);
+
+		if (buddy != nullptr) {
+			label->setBuddy(buddy);
+		}
+
+		layout->addRow(label, field_widget);
+	}
+
+	QWidget* CreateSamplingPreviewMessagePage(
+		QStackedWidget* parent,
+		const QString& message) {
+		auto* page = new QWidget(parent);
+
+		auto* layout = new QVBoxLayout(page);
+		layout->setContentsMargins(0, 0, 0, 0);
+
+		auto* label = new QLabel(message, page);
+		label->setWordWrap(true);
+
+		UiTheme::SetTextRole(
+			label,
+			UiTheme::TextRole::kSecondary);
+
+		layout->addWidget(label);
+		layout->addStretch(1);
+
+		return page;
+	}
+
+}  // namespace
 
 using remote_sampling_validator_internal::ValidateGeneratedSamples;
 
 void RemoteSamplingValidator::
 CreateSamplingDesignPage() {
+	sampling_field_error_labels_.clear();
 	auto* page = new QWidget(task_tab_widget_);
 	page->setObjectName("sampling_design_page");
 
@@ -51,7 +267,7 @@ CreateSamplingDesignPage() {
 	auto* scroll_area = new QScrollArea(page);
 	scroll_area->setWidgetResizable(true);
 	scroll_area->setHorizontalScrollBarPolicy(
-		Qt::ScrollBarAsNeeded);
+		Qt::ScrollBarAlwaysOff);
 	scroll_area->setVerticalScrollBarPolicy(
 		Qt::ScrollBarAsNeeded);
 
@@ -65,14 +281,14 @@ CreateSamplingDesignPage() {
 	page_layout->setSpacing(12);
 
 	scroll_area->setWidget(content_widget);
-	outer_layout->addWidget(scroll_area);
+	outer_layout->addWidget(scroll_area, 1);
 
 	auto* method_group_box =
 		new QGroupBox(tr("抽样方法"), content_widget);
 
 	auto* method_layout =
 		new QFormLayout(method_group_box);
-
+	ConfigureSamplingFormLayout(method_layout);
 	sampling_method_combo_box_ =
 		new QComboBox(method_group_box);
 
@@ -99,8 +315,10 @@ CreateSamplingDesignPage() {
 		static_cast<int>(
 			sampling::SamplingMethod::kCluster));
 
-	method_layout->addRow(
+	AddSamplingFormRow(
+		method_layout,
 		tr("抽样方法："),
+		sampling_method_combo_box_,
 		sampling_method_combo_box_);
 
 	auto* parameters_group_box =
@@ -115,16 +333,21 @@ CreateSamplingDesignPage() {
 	sampling_parameter_stack_->setObjectName(
 		"sampling_parameter_stack");
 
-	sampling_parameter_stack_->setMinimumHeight(380);
+	sampling_parameter_stack_->setMinimumHeight(
+		kSamplingParameterMinimumHeight);
+
 	sampling_parameter_stack_->setSizePolicy(
 		QSizePolicy::Preferred,
-		QSizePolicy::MinimumExpanding);
+		QSizePolicy::Minimum);
 
 	auto* simple_random_page =
 		new QWidget(sampling_parameter_stack_);
 
 	auto* simple_random_layout =
 		new QFormLayout(simple_random_page);
+
+	ConfigureSamplingFormLayout(
+		simple_random_layout);
 
 	sample_count_line_edit_ =
 		new QLineEdit(simple_random_page);
@@ -157,13 +380,43 @@ CreateSamplingDesignPage() {
 		tr("允许范围：0～4294967295。"
 			"相同数据和相同种子应得到相同结果。"));
 
-	simple_random_layout->addRow(
-		tr("样本数量（个）："),
-		sample_count_line_edit_);
+	QLabel* sample_count_error_label = nullptr;
 
-	simple_random_layout->addRow(
-		tr("随机种子（无单位）："),
-		simple_random_seed_line_edit_);
+	QWidget* const sample_count_field =
+		CreateSamplingField(
+			simple_random_page,
+			sample_count_line_edit_,
+			tr("个"),
+			&sample_count_error_label);
+
+	sampling_field_error_labels_.insert(
+		sample_count_line_edit_,
+		sample_count_error_label);
+
+	AddSamplingFormRow(
+		simple_random_layout,
+		tr("样本数量："),
+		sample_count_line_edit_,
+		sample_count_field);
+
+	QLabel* simple_seed_error_label = nullptr;
+
+	QWidget* const simple_seed_field =
+		CreateSamplingField(
+			simple_random_page,
+			simple_random_seed_line_edit_,
+			QString(),
+			&simple_seed_error_label);
+
+	sampling_field_error_labels_.insert(
+		simple_random_seed_line_edit_,
+		simple_seed_error_label);
+
+	AddSamplingFormRow(
+		simple_random_layout,
+		tr("随机种子："),
+		simple_random_seed_line_edit_,
+		simple_seed_field);
 
 	sampling_parameter_stack_->addWidget(
 		simple_random_page);
@@ -173,6 +426,9 @@ CreateSamplingDesignPage() {
 
 	auto* systematic_layout =
 		new QFormLayout(systematic_page);
+
+	ConfigureSamplingFormLayout(
+		systematic_layout);
 
 	x_spacing_line_edit_ =
 		new QLineEdit(systematic_page);
@@ -215,8 +471,7 @@ CreateSamplingDesignPage() {
 	random_start_offset_check_box_->setChecked(true);
 
 	random_start_offset_check_box_->setToolTip(
-		tr("选中后，由 B 根据随机种子分别生成 X/Y 起点偏移；"
-			"A 不计算偏移。"));
+		tr("选中后，系统根据随机种子分别生成 X/Y 起点偏移。"));
 
 	systematic_seed_line_edit_ =
 		new QLineEdit(systematic_page);
@@ -233,21 +488,68 @@ CreateSamplingDesignPage() {
 	systematic_seed_line_edit_->setToolTip(
 		tr("允许范围：0～4294967295。"));
 
-	systematic_layout->addRow(
-		tr("X 间距（坐标单位）："),
-		x_spacing_line_edit_);
+	QLabel* x_spacing_error_label = nullptr;
 
-	systematic_layout->addRow(
-		tr("Y 间距（坐标单位）："),
-		y_spacing_line_edit_);
+	QWidget* const x_spacing_field =
+		CreateSamplingField(
+			systematic_page,
+			x_spacing_line_edit_,
+			tr("坐标单位"),
+			&x_spacing_error_label);
 
-	systematic_layout->addRow(
+	sampling_field_error_labels_.insert(
+		x_spacing_line_edit_,
+		x_spacing_error_label);
+
+	AddSamplingFormRow(
+		systematic_layout,
+		tr("X 间距："),
+		x_spacing_line_edit_,
+		x_spacing_field);
+
+	QLabel* y_spacing_error_label = nullptr;
+
+	QWidget* const y_spacing_field =
+		CreateSamplingField(
+			systematic_page,
+			y_spacing_line_edit_,
+			tr("坐标单位"),
+			&y_spacing_error_label);
+
+	sampling_field_error_labels_.insert(
+		y_spacing_line_edit_,
+		y_spacing_error_label);
+
+	AddSamplingFormRow(
+		systematic_layout,
+		tr("Y 间距："),
+		y_spacing_line_edit_,
+		y_spacing_field);
+
+	AddSamplingFormRow(
+		systematic_layout,
 		tr("起点偏移："),
+		random_start_offset_check_box_,
 		random_start_offset_check_box_);
 
-	systematic_layout->addRow(
-		tr("随机种子（无单位）："),
-		systematic_seed_line_edit_);
+	QLabel* systematic_seed_error_label = nullptr;
+
+	QWidget* const systematic_seed_field =
+		CreateSamplingField(
+			systematic_page,
+			systematic_seed_line_edit_,
+			QString(),
+			&systematic_seed_error_label);
+
+	sampling_field_error_labels_.insert(
+		systematic_seed_line_edit_,
+		systematic_seed_error_label);
+
+	AddSamplingFormRow(
+		systematic_layout,
+		tr("随机种子："),
+		systematic_seed_line_edit_,
+		systematic_seed_field);
 
 	sampling_parameter_stack_->addWidget(
 		systematic_page);
@@ -260,6 +562,48 @@ CreateSamplingDesignPage() {
 
 	parameters_layout->addWidget(
 		sampling_parameter_stack_);
+
+	auto* preview_group_box =
+		new QGroupBox(
+			tr("预览 / 计划"),
+			content_widget);
+
+	auto* preview_layout =
+		new QVBoxLayout(preview_group_box);
+
+	sampling_preview_stack_ =
+		new QStackedWidget(preview_group_box);
+
+	sampling_preview_stack_->setObjectName(
+		"sampling_preview_stack");
+
+	sampling_preview_stack_->setMinimumHeight(
+		kSamplingPreviewMinimumHeight);
+
+	sampling_preview_stack_->setSizePolicy(
+		QSizePolicy::Preferred,
+		QSizePolicy::Minimum);
+
+	sampling_preview_stack_->addWidget(
+		CreateSamplingPreviewMessagePage(
+			sampling_preview_stack_,
+			tr("简单随机抽样无需预读取计划。"
+				"参数有效后可直接生成样本。")));
+
+	sampling_preview_stack_->addWidget(
+		CreateSamplingPreviewMessagePage(
+			sampling_preview_stack_,
+			tr("系统抽样无需预读取计划。"
+				"参数有效后可直接生成样本。")));
+
+	sampling_preview_stack_->addWidget(
+		CreateStratifiedSamplingPreviewPage());
+
+	sampling_preview_stack_->addWidget(
+		CreateClusterSamplingPreviewPage());
+
+	preview_layout->addWidget(
+		sampling_preview_stack_);
 
 	auto* summary_group_box =
 		new QGroupBox(tr("参数摘要"), content_widget);
@@ -292,22 +636,22 @@ CreateSamplingDesignPage() {
 		sampling_error_label_);
 
 	sampling_progress_bar_ =
-		new QProgressBar(content_widget);
+		new QProgressBar(page);
 
 	sampling_progress_bar_->setObjectName(
 		"sampling_progress_bar");
 
 	sampling_progress_bar_->setRange(0, 0);
-	sampling_progress_bar_->setTextVisible(true);
+	sampling_progress_bar_->setTextVisible(false);
+	sampling_progress_bar_->setAccessibleName(
+		tr("抽样任务进度"));
 	sampling_progress_bar_->setFormat(
 		tr("正在等待抽样接口返回……"));
 	sampling_progress_bar_->setVisible(false);
 
 	generate_samples_button_ =
-		new QPushButton(tr("生成样本"), content_widget);
+		new QPushButton(tr("生成样本"), page);
 
-	generate_samples_button_->setObjectName(
-		"generate_samples_button");
 	generate_samples_button_->setObjectName(
 		"generate_samples_button");
 
@@ -317,13 +661,30 @@ CreateSamplingDesignPage() {
 
 	page_layout->addWidget(method_group_box);
 	page_layout->addWidget(parameters_group_box);
+	page_layout->addWidget(preview_group_box);
 	page_layout->addWidget(summary_group_box);
-	page_layout->addWidget(sampling_progress_bar_);
-	page_layout->addWidget(
+	page_layout->addStretch(1);
+
+	auto* action_widget = new QWidget(page);
+	action_widget->setObjectName(
+		"sampling_action_widget");
+
+	auto* action_layout =
+		new QVBoxLayout(action_widget);
+
+	action_layout->setContentsMargins(
+		16, 8, 16, 16);
+	action_layout->setSpacing(8);
+
+	action_layout->addWidget(
+		sampling_progress_bar_);
+
+	action_layout->addWidget(
 		generate_samples_button_,
 		0,
 		Qt::AlignRight);
-	page_layout->addStretch(1);
+
+	outer_layout->addWidget(action_widget);
 
 	sampling_design_page_index_ =
 		task_tab_widget_->addTab(
@@ -338,6 +699,10 @@ CreateSamplingDesignPage() {
 		[this](int index) {
 			sampling_parameter_stack_->setCurrentIndex(
 				index);
+
+			sampling_preview_stack_->setCurrentIndex(
+				index);
+
 			HandleSamplingControlsChanged();
 		});
 
@@ -373,6 +738,90 @@ CreateSamplingDesignPage() {
 		&RemoteSamplingValidator::
 		HandleGenerateSamples);
 
+	QWidget::setTabOrder(
+		sampling_method_combo_box_,
+		sample_count_line_edit_);
+
+	QWidget::setTabOrder(
+		sample_count_line_edit_,
+		simple_random_seed_line_edit_);
+
+	QWidget::setTabOrder(
+		simple_random_seed_line_edit_,
+		x_spacing_line_edit_);
+
+	QWidget::setTabOrder(
+		x_spacing_line_edit_,
+		y_spacing_line_edit_);
+
+	QWidget::setTabOrder(
+		y_spacing_line_edit_,
+		random_start_offset_check_box_);
+
+	QWidget::setTabOrder(
+		random_start_offset_check_box_,
+		systematic_seed_line_edit_);
+
+	QWidget::setTabOrder(
+		systematic_seed_line_edit_,
+		stratification_source_combo_box_);
+
+	QWidget::setTabOrder(
+		stratification_source_combo_box_,
+		stratified_sample_count_line_edit_);
+
+	QWidget::setTabOrder(
+		stratified_sample_count_line_edit_,
+		allocation_method_combo_box_);
+
+	QWidget::setTabOrder(
+		allocation_method_combo_box_,
+		stratification_layer_path_line_edit_);
+
+	QWidget::setTabOrder(
+		stratification_layer_path_line_edit_,
+		browse_stratification_layer_button_);
+
+	QWidget::setTabOrder(
+		browse_stratification_layer_button_,
+		stratification_field_combo_box_);
+
+	QWidget::setTabOrder(
+		stratification_field_combo_box_,
+		refresh_stratum_plan_button_);
+
+	QWidget::setTabOrder(
+		refresh_stratum_plan_button_,
+		stratum_plan_table_widget_);
+
+	QWidget::setTabOrder(
+		stratum_plan_table_widget_,
+		cluster_layer_path_line_edit_);
+
+	QWidget::setTabOrder(
+		cluster_layer_path_line_edit_,
+		browse_cluster_layer_button_);
+
+	QWidget::setTabOrder(
+		browse_cluster_layer_button_,
+		cluster_id_field_combo_box_);
+
+	QWidget::setTabOrder(
+		cluster_id_field_combo_box_,
+		cluster_count_line_edit_);
+
+	QWidget::setTabOrder(
+		cluster_count_line_edit_,
+		samples_per_cluster_line_edit_);
+
+	QWidget::setTabOrder(
+		samples_per_cluster_line_edit_,
+		refresh_cluster_info_button_);
+
+	QWidget::setTabOrder(
+		refresh_cluster_info_button_,
+		generate_samples_button_);
+
 	RestoreSamplingDesignControls(
 		task_state_.sampling_design);
 }
@@ -385,16 +834,25 @@ CreateStratifiedSamplingPage() {
 	page->setObjectName(
 		"stratified_sampling_page");
 
-	page->setMinimumHeight(350);
-
 	auto* page_layout =
 		new QVBoxLayout(page);
 
-	auto* form_layout =
-		new QFormLayout();
+	page_layout->setContentsMargins(0, 0, 0, 0);
+	page_layout->setSpacing(12);
+
+	auto* basic_group_box =
+		new QGroupBox(
+			tr("基础参数"),
+			page);
+
+	auto* basic_layout =
+		new QFormLayout(basic_group_box);
+
+	ConfigureSamplingFormLayout(
+		basic_layout);
 
 	stratification_source_combo_box_ =
-		new QComboBox(page);
+		new QComboBox(basic_group_box);
 
 	stratification_source_combo_box_->setObjectName(
 		"stratification_source_combo_box");
@@ -411,90 +869,22 @@ CreateStratifiedSamplingPage() {
 			sampling::StratificationSource::
 			kExternalLayer));
 
-	form_layout->addRow(
-		tr("分层来源："),
-		stratification_source_combo_box_);
-
-	external_stratification_widget_ =
-		new QWidget(page);
-
-	auto* external_layout =
-		new QFormLayout(
-			external_stratification_widget_);
-
-	external_layout->setContentsMargins(0, 0, 0, 0);
-
-	auto* path_widget =
-		new QWidget(
-			external_stratification_widget_);
-
-	auto* path_layout =
-		new QHBoxLayout(path_widget);
-
-	path_layout->setContentsMargins(0, 0, 0, 0);
-
-	stratification_layer_path_line_edit_ =
-		new QLineEdit(path_widget);
-
-	stratification_layer_path_line_edit_->setObjectName(
-		"stratification_layer_path_line_edit");
-
-	stratification_layer_path_line_edit_->
-		setReadOnly(true);
-
-	stratification_layer_path_line_edit_->
-		setPlaceholderText(
-			tr("请选择外部分层矢量图层"));
-
-	browse_stratification_layer_button_ =
-		new QPushButton(tr("浏览……"), path_widget);
-
-	browse_stratification_layer_button_->
-		setObjectName(
-			"browse_stratification_layer_button");
-
-	path_layout->addWidget(
-		stratification_layer_path_line_edit_,
-		1);
-
-	path_layout->addWidget(
-		browse_stratification_layer_button_);
-
-	stratification_field_combo_box_ =
-		new QComboBox(
-			external_stratification_widget_);
-
-	stratification_field_combo_box_->setObjectName(
-		"stratification_field_combo_box");
-
-	stratification_field_combo_box_->setToolTip(
-		tr("字段列表必须由 B 的矢量元数据接口返回。"));
-
-	external_layout->addRow(
-		tr("外部分层图层："),
-		path_widget);
-
-	external_layout->addRow(
-		tr("分层字段："),
-		stratification_field_combo_box_);
-
-	form_layout->addRow(
-		external_stratification_widget_);
-
 	stratified_sample_count_line_edit_ =
-		new QLineEdit(page);
+		new QLineEdit(basic_group_box);
 
-	stratified_sample_count_line_edit_->setObjectName(
-		"stratified_sample_count_line_edit");
+	stratified_sample_count_line_edit_->
+		setObjectName(
+			"stratified_sample_count_line_edit");
 
 	stratified_sample_count_line_edit_->setText(
 		QStringLiteral("100"));
 
 	stratified_sample_count_line_edit_->
-		setPlaceholderText(tr("例如：100"));
+		setPlaceholderText(
+			tr("例如：100"));
 
 	allocation_method_combo_box_ =
-		new QComboBox(page);
+		new QComboBox(basic_group_box);
 
 	allocation_method_combo_box_->setObjectName(
 		"allocation_method_combo_box");
@@ -510,62 +900,145 @@ CreateStratifiedSamplingPage() {
 		static_cast<int>(
 			sampling::AllocationMethod::kEqual));
 
-	form_layout->addRow(
-		tr("总样本数量（个）："),
-		stratified_sample_count_line_edit_);
+	AddSamplingFormRow(
+		basic_layout,
+		tr("分层来源："),
+		stratification_source_combo_box_,
+		stratification_source_combo_box_);
 
-	form_layout->addRow(
+	QLabel* sample_count_error_label = nullptr;
+
+	QWidget* const sample_count_field =
+		CreateSamplingField(
+			basic_group_box,
+			stratified_sample_count_line_edit_,
+			tr("个"),
+			&sample_count_error_label);
+
+	sampling_field_error_labels_.insert(
+		stratified_sample_count_line_edit_,
+		sample_count_error_label);
+
+	AddSamplingFormRow(
+		basic_layout,
+		tr("总样本数量："),
+		stratified_sample_count_line_edit_,
+		sample_count_field);
+
+	AddSamplingFormRow(
+		basic_layout,
 		tr("分配方式："),
+		allocation_method_combo_box_,
 		allocation_method_combo_box_);
 
-	refresh_stratum_plan_button_ =
-		new QPushButton(
-			tr("读取分层统计和计划"),
+	auto* external_group_box =
+		new QGroupBox(
+			tr("外部分层图层"),
 			page);
 
-	refresh_stratum_plan_button_->setObjectName(
-		"refresh_stratum_plan_button");
+	external_stratification_widget_ =
+		external_group_box;
 
-	stratum_plan_status_label_ =
-		new QLabel(tr("尚未读取分层统计。"), page);
+	auto* external_layout =
+		new QFormLayout(external_group_box);
 
-	stratum_plan_status_label_->setWordWrap(true);
+	ConfigureSamplingFormLayout(
+		external_layout);
 
-	stratum_plan_table_widget_ =
-		new QTableWidget(page);
+	auto* path_widget =
+		new QWidget(external_group_box);
 
-	stratum_plan_table_widget_->setObjectName(
-		"stratum_plan_table_widget");
+	auto* path_layout =
+		new QHBoxLayout(path_widget);
 
-	stratum_plan_table_widget_->setColumnCount(3);
+	path_layout->setContentsMargins(0, 0, 0, 0);
+	path_layout->setSpacing(8);
 
-	stratum_plan_table_widget_->
-		setHorizontalHeaderLabels(
-			QStringList()
-			<< tr("分层编号")
-			<< tr("统计量")
-			<< tr("计划样本数"));
+	stratification_layer_path_line_edit_ =
+		new ElidedPathLineEdit(path_widget);
 
-	stratum_plan_table_widget_->setEditTriggers(
-		QAbstractItemView::NoEditTriggers);
+	stratification_layer_path_line_edit_->
+		setObjectName(
+			"stratification_layer_path_line_edit");
 
-	stratum_plan_table_widget_->
-		setSelectionBehavior(
-			QAbstractItemView::SelectRows);
+	stratification_layer_path_line_edit_->
+		setPlaceholderText(
+			tr("请选择外部分层矢量图层"));
 
-	stratum_plan_table_widget_->
-		horizontalHeader()->
-		setSectionResizeMode(
-			QHeaderView::Stretch);
+	stratification_layer_path_line_edit_->
+		setAccessibleName(
+			tr("外部分层图层路径"));
 
-	page_layout->addLayout(form_layout);
-	page_layout->addWidget(
-		refresh_stratum_plan_button_);
-	page_layout->addWidget(
-		stratum_plan_status_label_);
-	page_layout->addWidget(
-		stratum_plan_table_widget_,
+	browse_stratification_layer_button_ =
+		new QPushButton(
+			tr("浏览……"),
+			path_widget);
+
+	browse_stratification_layer_button_->
+		setObjectName(
+			"browse_stratification_layer_button");
+
+	UiTheme::SetControlRole(
+		browse_stratification_layer_button_,
+		UiTheme::ControlRole::kSecondary);
+
+	path_layout->addWidget(
+		stratification_layer_path_line_edit_,
 		1);
+
+	path_layout->addWidget(
+		browse_stratification_layer_button_);
+
+	QLabel* path_error_label = nullptr;
+
+	QWidget* const path_field =
+		CreateSamplingField(
+			external_group_box,
+			path_widget,
+			QString(),
+			&path_error_label);
+
+	sampling_field_error_labels_.insert(
+		stratification_layer_path_line_edit_,
+		path_error_label);
+
+	stratification_field_combo_box_ =
+		new QComboBox(external_group_box);
+
+	stratification_field_combo_box_->setObjectName(
+		"stratification_field_combo_box");
+
+	stratification_field_combo_box_->setToolTip(
+		tr("字段列表从所选矢量图层的元数据中读取。"));
+
+	QLabel* field_error_label = nullptr;
+
+	QWidget* const field_widget =
+		CreateSamplingField(
+			external_group_box,
+			stratification_field_combo_box_,
+			QString(),
+			&field_error_label);
+
+	sampling_field_error_labels_.insert(
+		stratification_field_combo_box_,
+		field_error_label);
+
+	AddSamplingFormRow(
+		external_layout,
+		tr("图层路径："),
+		stratification_layer_path_line_edit_,
+		path_field);
+
+	AddSamplingFormRow(
+		external_layout,
+		tr("分层字段："),
+		stratification_field_combo_box_,
+		field_widget);
+
+	page_layout->addWidget(basic_group_box);
+	page_layout->addWidget(external_group_box);
+	page_layout->addStretch(1);
 
 	external_stratification_widget_->setVisible(
 		false);
@@ -628,13 +1101,6 @@ CreateStratifiedSamplingPage() {
 			HandleSamplingControlsChanged();
 		});
 
-	connect(
-		refresh_stratum_plan_button_,
-		&QPushButton::clicked,
-		this,
-		&RemoteSamplingValidator::
-		HandleRefreshStratumPlan);
-
 	return page;
 }
 
@@ -646,39 +1112,58 @@ CreateClusterSamplingPage() {
 	page->setObjectName(
 		"cluster_sampling_page");
 
-	page->setMinimumHeight(230);
-
 	auto* page_layout =
 		new QVBoxLayout(page);
 
-	auto* form_layout =
-		new QFormLayout();
+	page_layout->setContentsMargins(0, 0, 0, 0);
+	page_layout->setSpacing(12);
+
+	auto* definition_group_box =
+		new QGroupBox(
+			tr("群定义"),
+			page);
+
+	auto* definition_layout =
+		new QFormLayout(
+			definition_group_box);
+
+	ConfigureSamplingFormLayout(
+		definition_layout);
 
 	auto* path_widget =
-		new QWidget(page);
+		new QWidget(definition_group_box);
 
 	auto* path_layout =
 		new QHBoxLayout(path_widget);
 
 	path_layout->setContentsMargins(0, 0, 0, 0);
+	path_layout->setSpacing(8);
 
 	cluster_layer_path_line_edit_ =
-		new QLineEdit(path_widget);
+		new ElidedPathLineEdit(path_widget);
 
 	cluster_layer_path_line_edit_->setObjectName(
 		"cluster_layer_path_line_edit");
-
-	cluster_layer_path_line_edit_->setReadOnly(true);
 
 	cluster_layer_path_line_edit_->
 		setPlaceholderText(
 			tr("请选择群单元矢量图层"));
 
+	cluster_layer_path_line_edit_->
+		setAccessibleName(
+			tr("群单元图层路径"));
+
 	browse_cluster_layer_button_ =
-		new QPushButton(tr("浏览……"), path_widget);
+		new QPushButton(
+			tr("浏览……"),
+			path_widget);
 
 	browse_cluster_layer_button_->setObjectName(
 		"browse_cluster_layer_button");
+
+	UiTheme::SetControlRole(
+		browse_cluster_layer_button_,
+		UiTheme::ControlRole::kSecondary);
 
 	path_layout->addWidget(
 		cluster_layer_path_line_edit_,
@@ -687,14 +1172,63 @@ CreateClusterSamplingPage() {
 	path_layout->addWidget(
 		browse_cluster_layer_button_);
 
+	QLabel* path_error_label = nullptr;
+
+	QWidget* const path_field =
+		CreateSamplingField(
+			definition_group_box,
+			path_widget,
+			QString(),
+			&path_error_label);
+
+	sampling_field_error_labels_.insert(
+		cluster_layer_path_line_edit_,
+		path_error_label);
+
 	cluster_id_field_combo_box_ =
-		new QComboBox(page);
+		new QComboBox(definition_group_box);
 
 	cluster_id_field_combo_box_->setObjectName(
 		"cluster_id_field_combo_box");
 
+	QLabel* id_field_error_label = nullptr;
+
+	QWidget* const id_field =
+		CreateSamplingField(
+			definition_group_box,
+			cluster_id_field_combo_box_,
+			QString(),
+			&id_field_error_label);
+
+	sampling_field_error_labels_.insert(
+		cluster_id_field_combo_box_,
+		id_field_error_label);
+
+	AddSamplingFormRow(
+		definition_layout,
+		tr("群单元图层："),
+		cluster_layer_path_line_edit_,
+		path_field);
+
+	AddSamplingFormRow(
+		definition_layout,
+		tr("群编号字段："),
+		cluster_id_field_combo_box_,
+		id_field);
+
+	auto* scale_group_box =
+		new QGroupBox(
+			tr("抽样规模"),
+			page);
+
+	auto* scale_layout =
+		new QFormLayout(scale_group_box);
+
+	ConfigureSamplingFormLayout(
+		scale_layout);
+
 	cluster_count_line_edit_ =
-		new QLineEdit(page);
+		new QLineEdit(scale_group_box);
 
 	cluster_count_line_edit_->setObjectName(
 		"cluster_count_line_edit");
@@ -705,8 +1239,21 @@ CreateClusterSamplingPage() {
 	cluster_count_line_edit_->setPlaceholderText(
 		tr("例如：5"));
 
+	QLabel* cluster_count_error_label = nullptr;
+
+	QWidget* const cluster_count_field =
+		CreateSamplingField(
+			scale_group_box,
+			cluster_count_line_edit_,
+			tr("群"),
+			&cluster_count_error_label);
+
+	sampling_field_error_labels_.insert(
+		cluster_count_line_edit_,
+		cluster_count_error_label);
+
 	samples_per_cluster_line_edit_ =
-		new QLineEdit(page);
+		new QLineEdit(scale_group_box);
 
 	samples_per_cluster_line_edit_->setObjectName(
 		"samples_per_cluster_line_edit");
@@ -718,43 +1265,34 @@ CreateClusterSamplingPage() {
 		setPlaceholderText(
 			tr("例如：10"));
 
-	form_layout->addRow(
-		tr("群单元图层："),
-		path_widget);
+	QLabel* samples_per_cluster_error_label =
+		nullptr;
 
-	form_layout->addRow(
-		tr("群编号字段："),
-		cluster_id_field_combo_box_);
+	QWidget* const samples_per_cluster_field =
+		CreateSamplingField(
+			scale_group_box,
+			samples_per_cluster_line_edit_,
+			tr("个/群"),
+			&samples_per_cluster_error_label);
 
-	form_layout->addRow(
-		tr("抽取群数量（个）："),
-		cluster_count_line_edit_);
+	sampling_field_error_labels_.insert(
+		samples_per_cluster_line_edit_,
+		samples_per_cluster_error_label);
 
-	form_layout->addRow(
-		tr("每群样本数（个）："),
-		samples_per_cluster_line_edit_);
+	AddSamplingFormRow(
+		scale_layout,
+		tr("抽取群数量："),
+		cluster_count_line_edit_,
+		cluster_count_field);
 
-	refresh_cluster_info_button_ =
-		new QPushButton(
-			tr("读取可用群数量"),
-			page);
+	AddSamplingFormRow(
+		scale_layout,
+		tr("每群样本数："),
+		samples_per_cluster_line_edit_,
+		samples_per_cluster_field);
 
-	refresh_cluster_info_button_->setObjectName(
-		"refresh_cluster_info_button");
-
-	available_cluster_count_label_ =
-		new QLabel(
-			tr("可用群数量：尚未读取"),
-			page);
-
-	available_cluster_count_label_->setObjectName(
-		"available_cluster_count_label");
-
-	page_layout->addLayout(form_layout);
-	page_layout->addWidget(
-		refresh_cluster_info_button_);
-	page_layout->addWidget(
-		available_cluster_count_label_);
+	page_layout->addWidget(definition_group_box);
+	page_layout->addWidget(scale_group_box);
 	page_layout->addStretch(1);
 
 	connect(
@@ -789,6 +1327,220 @@ CreateClusterSamplingPage() {
 		[this](const QString&) {
 			HandleSamplingControlsChanged();
 		});
+
+	return page;
+}
+
+QWidget* RemoteSamplingValidator::
+CreateStratifiedSamplingPreviewPage() {
+	auto* page =
+		new QWidget(sampling_preview_stack_);
+
+	page->setObjectName(
+		"stratified_sampling_preview_page");
+
+	auto* page_layout =
+		new QVBoxLayout(page);
+
+	page_layout->setContentsMargins(0, 0, 0, 0);
+	page_layout->setSpacing(8);
+
+	auto* status_layout =
+		new QHBoxLayout();
+
+	stratum_plan_status_label_ =
+		new QLabel(
+			tr("[需刷新] 尚未读取分层计划。"),
+			page);
+
+	stratum_plan_status_label_->setObjectName(
+		"stratum_plan_status_label");
+
+	stratum_plan_status_label_->setWordWrap(true);
+
+	refresh_stratum_plan_button_ =
+		new QPushButton(
+			tr("刷新分层计划"),
+			page);
+
+	refresh_stratum_plan_button_->setObjectName(
+		"refresh_stratum_plan_button");
+
+	UiTheme::SetControlRole(
+		refresh_stratum_plan_button_,
+		UiTheme::ControlRole::kSecondary);
+
+	auto* refresh_error_label =
+		new QLabel(page);
+
+	refresh_error_label->setWordWrap(true);
+	refresh_error_label->setVisible(false);
+
+	UiTheme::SetTextRole(
+		refresh_error_label,
+		UiTheme::TextRole::kCaption);
+
+	sampling_field_error_labels_.insert(
+		refresh_stratum_plan_button_,
+		refresh_error_label);
+
+	status_layout->addWidget(
+		stratum_plan_status_label_,
+		1);
+
+	status_layout->addWidget(
+		refresh_stratum_plan_button_);
+
+	stratum_plan_table_widget_ =
+		new QTableWidget(page);
+
+	stratum_plan_table_widget_->setObjectName(
+		"stratum_plan_table_widget");
+
+	stratum_plan_table_widget_->setColumnCount(3);
+
+	stratum_plan_table_widget_->
+		setHorizontalHeaderLabels(
+			QStringList()
+			<< tr("分层编号")
+			<< tr("统计量")
+			<< tr("计划样本数"));
+
+	stratum_plan_table_widget_->setEditTriggers(
+		QAbstractItemView::NoEditTriggers);
+
+	stratum_plan_table_widget_->
+		setSelectionBehavior(
+			QAbstractItemView::SelectRows);
+
+	stratum_plan_table_widget_->
+		setSelectionMode(
+			QAbstractItemView::SingleSelection);
+	stratum_plan_table_widget_->
+		setTabKeyNavigation(false);
+
+	stratum_plan_table_widget_->
+		setFocusPolicy(Qt::StrongFocus);
+	stratum_plan_table_widget_->
+		setAlternatingRowColors(true);
+
+	stratum_plan_table_widget_->
+		verticalHeader()->setVisible(false);
+
+	stratum_plan_table_widget_->
+		horizontalHeader()->
+		setSectionResizeMode(
+			QHeaderView::Stretch);
+
+	stratum_plan_table_widget_->
+		horizontalHeaderItem(1)->
+		setTextAlignment(
+			Qt::AlignRight |
+			Qt::AlignVCenter);
+
+	stratum_plan_table_widget_->
+		horizontalHeaderItem(2)->
+		setTextAlignment(
+			Qt::AlignRight |
+			Qt::AlignVCenter);
+
+	stratum_plan_table_widget_->setMinimumHeight(
+		160);
+
+	page_layout->addLayout(status_layout);
+
+	page_layout->addWidget(
+		refresh_error_label);
+
+	page_layout->addWidget(
+		stratum_plan_table_widget_,
+		1);
+
+	UiTheme::SetFeedbackState(
+		stratum_plan_status_label_,
+		UiTheme::FeedbackState::kStale);
+
+	connect(
+		refresh_stratum_plan_button_,
+		&QPushButton::clicked,
+		this,
+		&RemoteSamplingValidator::
+		HandleRefreshStratumPlan);
+
+	return page;
+}
+
+QWidget* RemoteSamplingValidator::
+CreateClusterSamplingPreviewPage() {
+	auto* page =
+		new QWidget(sampling_preview_stack_);
+
+	page->setObjectName(
+		"cluster_sampling_preview_page");
+
+	auto* page_layout =
+		new QVBoxLayout(page);
+
+	page_layout->setContentsMargins(0, 0, 0, 0);
+	page_layout->setSpacing(8);
+
+	auto* status_layout =
+		new QHBoxLayout();
+
+	available_cluster_count_label_ =
+		new QLabel(
+			tr("[需刷新] 可用群数量尚未读取。"),
+			page);
+
+	available_cluster_count_label_->setObjectName(
+		"available_cluster_count_label");
+
+	available_cluster_count_label_->setWordWrap(
+		true);
+
+	refresh_cluster_info_button_ =
+		new QPushButton(
+			tr("刷新聚类信息"),
+			page);
+
+	refresh_cluster_info_button_->setObjectName(
+		"refresh_cluster_info_button");
+
+	UiTheme::SetControlRole(
+		refresh_cluster_info_button_,
+		UiTheme::ControlRole::kSecondary);
+
+	auto* refresh_error_label =
+		new QLabel(page);
+
+	refresh_error_label->setWordWrap(true);
+	refresh_error_label->setVisible(false);
+
+	UiTheme::SetTextRole(
+		refresh_error_label,
+		UiTheme::TextRole::kCaption);
+
+	sampling_field_error_labels_.insert(
+		refresh_cluster_info_button_,
+		refresh_error_label);
+
+	status_layout->addWidget(
+		available_cluster_count_label_,
+		1);
+
+	status_layout->addWidget(
+		refresh_cluster_info_button_);
+
+	page_layout->addLayout(status_layout);
+
+	page_layout->addWidget(
+		refresh_error_label);
+
+	page_layout->addStretch(1);
+
+	UiTheme::SetFeedbackState(
+		available_cluster_count_label_,
+		UiTheme::FeedbackState::kStale);
 
 	connect(
 		refresh_cluster_info_button_,
@@ -960,6 +1712,10 @@ RestoreSamplingDesignControls(
 		sampling_method_combo_box_->
 		currentIndex());
 
+	sampling_preview_stack_->setCurrentIndex(
+		sampling_method_combo_box_->
+		currentIndex());
+
 	external_stratification_widget_->setVisible(
 		state.stratification_source ==
 		sampling::StratificationSource::
@@ -1012,13 +1768,18 @@ InvalidateStratumPlan() {
 	stratum_plan_.clear();
 
 	if (stratum_plan_table_widget_ != nullptr) {
-		stratum_plan_table_widget_->
-			setRowCount(0);
+		stratum_plan_table_widget_->clearContents();
+		stratum_plan_table_widget_->setRowCount(0);
 	}
 
 	if (stratum_plan_status_label_ != nullptr) {
 		stratum_plan_status_label_->setText(
-			tr("参数已变化，请重新读取分层统计。"));
+			tr("[需刷新] 参数已变化，"
+				"请重新刷新分层计划。"));
+
+		UiTheme::SetFeedbackState(
+			stratum_plan_status_label_,
+			UiTheme::FeedbackState::kStale);
 	}
 }
 
@@ -1029,9 +1790,15 @@ InvalidateClusterInfo() {
 
 	if (available_cluster_count_label_ != nullptr) {
 		available_cluster_count_label_->setText(
-			tr("可用群数量：尚未读取"));
+			tr("[需刷新] 参数已变化，"
+				"请重新刷新聚类信息。"));
+
+		UiTheme::SetFeedbackState(
+			available_cluster_count_label_,
+			UiTheme::FeedbackState::kStale);
 	}
 }
+
 void RemoteSamplingValidator::
 HandleBrowseStratificationLayer() {
 	const QString file_path =
@@ -1087,6 +1854,30 @@ HandleBrowseStratificationLayer() {
 				result.message));
 
 		HandleSamplingControlsChanged();
+
+		QLabel* const path_error_label =
+			sampling_field_error_labels_.value(
+				stratification_layer_path_line_edit_);
+
+		if (path_error_label != nullptr) {
+			path_error_label->setText(
+				tr("[读取失败] %1")
+				.arg(result.message));
+
+			path_error_label->setVisible(true);
+
+			UiTheme::SetFeedbackState(
+				path_error_label,
+				UiTheme::FeedbackState::kError);
+
+			UiTheme::SetFeedbackState(
+				stratification_layer_path_line_edit_,
+				UiTheme::FeedbackState::kError);
+		}
+
+		browse_stratification_layer_button_->
+			setFocus(Qt::OtherFocusReason);
+
 		return;
 	}
 
@@ -1159,6 +1950,30 @@ HandleBrowseClusterLayer() {
 				result.message));
 
 		HandleSamplingControlsChanged();
+
+		QLabel* const path_error_label =
+			sampling_field_error_labels_.value(
+				cluster_layer_path_line_edit_);
+
+		if (path_error_label != nullptr) {
+			path_error_label->setText(
+				tr("[读取失败] %1")
+				.arg(result.message));
+
+			path_error_label->setVisible(true);
+
+			UiTheme::SetFeedbackState(
+				path_error_label,
+				UiTheme::FeedbackState::kError);
+
+			UiTheme::SetFeedbackState(
+				cluster_layer_path_line_edit_,
+				UiTheme::FeedbackState::kError);
+		}
+
+		browse_cluster_layer_button_->
+			setFocus(Qt::OtherFocusReason);
+
 		return;
 	}
 
@@ -1179,26 +1994,47 @@ void RemoteSamplingValidator::
 HandleRefreshStratumPlan() {
 	sampling::SamplingParameters parameters;
 	QStringList errors;
+	QHash<QWidget*, QStringList> field_errors;
 
 	if (!ValidateSamplingParameters(
 		&parameters,
 		&errors,
-		false)) {
+		false,
+		true,
+		&field_errors)) {
+		RefreshSamplingDesign();
+
 		QMessageBox::warning(
 			this,
 			tr("无法读取分层统计"),
 			errors.join(QStringLiteral("\n")));
+
+		FocusFirstInvalidSamplingField(
+			field_errors);
+
 		return;
 	}
 
 	// 新一次读取开始前，旧计划立即失效。
 	// 如果 B 失败，不能继续使用旧计划生成。
 	InvalidateStratumPlan();
-
+	RefreshSamplingDesign();
 	QVector<sampling::StratumPlanRow>
 		next_plan;
 
-	SetSamplingBusy(true);
+	stratum_plan_status_label_->setText(
+		tr("[刷新中] 正在读取分层统计和计划……"));
+
+	UiTheme::SetFeedbackState(
+		stratum_plan_status_label_,
+		UiTheme::FeedbackState::kWarning);
+
+	SetSamplingBusy(
+		true,
+		tr("正在刷新分层计划……"));
+
+	QCoreApplication::processEvents(
+		QEventLoop::ExcludeUserInputEvents);
 
 	const sampling::OperationResult result =
 		RequestStratumPlanFromStudentB(
@@ -1208,6 +2044,14 @@ HandleRefreshStratumPlan() {
 	SetSamplingBusy(false);
 
 	if (!result.ok) {
+		stratum_plan_status_label_->setText(
+			tr("[刷新失败] %1")
+			.arg(result.message));
+
+		UiTheme::SetFeedbackState(
+			stratum_plan_status_label_,
+			UiTheme::FeedbackState::kError);
+
 		QMessageBox::critical(
 			this,
 			tr("读取分层统计失败"),
@@ -1240,24 +2084,42 @@ HandleRefreshStratumPlan() {
 			new QTableWidgetItem(
 				plan_row.stratum_id));
 
+		auto* statistic_item =
+			new QTableWidgetItem(
+				plan_row.statistic);
+
+		statistic_item->setTextAlignment(
+			Qt::AlignRight |
+			Qt::AlignVCenter);
+
 		stratum_plan_table_widget_->setItem(
 			row,
 			1,
+			statistic_item);
+
+		auto* sample_count_item =
 			new QTableWidgetItem(
-				plan_row.statistic));
+				QString::number(
+					plan_row.planned_sample_count));
+
+		sample_count_item->setTextAlignment(
+			Qt::AlignRight |
+			Qt::AlignVCenter);
 
 		stratum_plan_table_widget_->setItem(
 			row,
 			2,
-			new QTableWidgetItem(
-				QString::number(
-					plan_row
-					.planned_sample_count)));
+			sample_count_item);
 	}
 
 	stratum_plan_status_label_->setText(
-		tr("已读取 %1 个分层；表中数值完全来自 B。")
+		tr("[已就绪] 已读取 %1 个分层；"
+			"计划数据来自当前图层与参数。")
 		.arg(stratum_plan_.size()));
+
+	UiTheme::SetFeedbackState(
+		stratum_plan_status_label_,
+		UiTheme::FeedbackState::kSuccess);
 
 	RefreshSamplingDesign();
 }
@@ -1266,15 +2128,22 @@ void RemoteSamplingValidator::
 HandleRefreshClusterInfo() {
 	sampling::SamplingParameters parameters;
 	QStringList errors;
+	QHash<QWidget*, QStringList> field_errors;
 
 	if (!ValidateSamplingParameters(
 		&parameters,
 		&errors,
-		false)) {
+		false,
+		true,
+		&field_errors)) {
+		RefreshSamplingDesign();
+
 		QMessageBox::warning(
 			this,
 			tr("无法读取可用群数量"),
 			errors.join(QStringLiteral("\n")));
+		FocusFirstInvalidSamplingField(
+			field_errors);
 		return;
 	}
 
@@ -1283,7 +2152,19 @@ HandleRefreshClusterInfo() {
 
 	int next_available_count = -1;
 
-	SetSamplingBusy(true);
+	available_cluster_count_label_->setText(
+		tr("[刷新中] 正在读取可用群数量……"));
+
+	UiTheme::SetFeedbackState(
+		available_cluster_count_label_,
+		UiTheme::FeedbackState::kWarning);
+
+	SetSamplingBusy(
+		true,
+		tr("正在刷新聚类信息……"));
+
+	QCoreApplication::processEvents(
+		QEventLoop::ExcludeUserInputEvents);
 
 	const sampling::OperationResult result =
 		RequestAvailableClusterCountFromStudentB(
@@ -1294,6 +2175,14 @@ HandleRefreshClusterInfo() {
 	SetSamplingBusy(false);
 
 	if (!result.ok) {
+		available_cluster_count_label_->setText(
+			tr("[刷新失败] %1")
+			.arg(result.message));
+
+		UiTheme::SetFeedbackState(
+			available_cluster_count_label_,
+			UiTheme::FeedbackState::kError);
+
 		QMessageBox::critical(
 			this,
 			tr("读取可用群数量失败"),
@@ -1307,10 +2196,22 @@ HandleRefreshClusterInfo() {
 	}
 
 	if (next_available_count < 0) {
+		const QString message =
+			tr("聚类信息接口返回了无效的可用群数量（负数）。");
+
+		available_cluster_count_label_->setText(
+			tr("[刷新失败] %1")
+			.arg(message));
+
+		UiTheme::SetFeedbackState(
+			available_cluster_count_label_,
+			UiTheme::FeedbackState::kError);
+
 		QMessageBox::critical(
 			this,
 			tr("读取可用群数量失败"),
-			tr("B 返回了负数群数量。"));
+			message);
+
 		return;
 	}
 
@@ -1320,17 +2221,23 @@ HandleRefreshClusterInfo() {
 	cluster_info_valid_ = true;
 
 	available_cluster_count_label_->setText(
-		tr("可用群数量：%1")
+		tr("[已就绪] 可用群数量：%1")
 		.arg(available_cluster_count_));
+
+	UiTheme::SetFeedbackState(
+		available_cluster_count_label_,
+		UiTheme::FeedbackState::kSuccess);
 
 	RefreshSamplingDesign();
 }
+
 bool RemoteSamplingValidator::
 ValidateSamplingParameters(
 	sampling::SamplingParameters* parameters,
 	QStringList* errors,
 	bool require_preview,
-	bool require_current_study_area) const {
+	bool require_current_study_area,
+	QHash<QWidget*, QStringList>* field_errors) const {
 	if (parameters == nullptr ||
 		errors == nullptr) {
 		return false;
@@ -1338,6 +2245,23 @@ ValidateSamplingParameters(
 
 	*parameters = sampling::SamplingParameters();
 	errors->clear();
+
+	if (field_errors != nullptr) {
+		field_errors->clear();
+	}
+
+	const auto append_error =
+		[errors, field_errors](
+			QWidget* field,
+			const QString& message) {
+				errors->append(message);
+
+				if (field_errors != nullptr &&
+					field != nullptr) {
+					(*field_errors)[field].append(
+						message);
+				}
+		};
 
 	if (raster_reader_ == nullptr ||
 		!raster_reader_->IsOpen()) {
@@ -1381,14 +2305,16 @@ ValidateSamplingParameters(
 					"(?:[eE][+-]?\\d+)?")));
 
 	const auto parse_positive_integer =
-		[this, errors](
+		[this, &append_error](
+			QWidget* field,
 			const QString& label,
 			const QString& input,
 			int* output) {
 				const QString text = input.trimmed();
 
 				if (text.isEmpty()) {
-					errors->append(
+					append_error(
+						field,
 						tr("%1不能为空。").arg(label));
 					return;
 				}
@@ -1399,7 +2325,8 @@ ValidateSamplingParameters(
 					text.toLongLong(&ok, 10);
 
 				if (!ok) {
-					errors->append(
+					append_error(
+						field,
 						kSignedIntegerExpression
 						.match(text).hasMatch()
 						? tr("%1发生整数溢出。")
@@ -1411,7 +2338,8 @@ ValidateSamplingParameters(
 				}
 
 				if (value <= 0) {
-					errors->append(
+					append_error(
+						field,
 						tr("%1必须大于 0。")
 						.arg(label));
 					return;
@@ -1419,7 +2347,8 @@ ValidateSamplingParameters(
 
 				if (value >
 					std::numeric_limits<int>::max()) {
-					errors->append(
+					append_error(
+						field,
 						tr("%1发生整数溢出，"
 							"最大值为 2147483647。")
 						.arg(label));
@@ -1430,27 +2359,32 @@ ValidateSamplingParameters(
 		};
 
 	const auto parse_seed =
-		[this, errors](
+		[this, &append_error](
+			QWidget* field,
 			const QString& label,
 			const QString& input,
 			quint32* output) {
 				const QString text = input.trimmed();
 
 				if (text.isEmpty()) {
-					errors->append(
+					append_error(
+						field,
 						tr("%1不能为空。").arg(label));
 					return;
 				}
 
 				if (!kUnsignedIntegerExpression
 					.match(text).hasMatch()) {
-					errors->append(
+					append_error(
+						field,
 						tr("%1必须是 0～4294967295 "
-							"之间的整数。").arg(label));
+							"之间的整数。")
+						.arg(label));
 					return;
 				}
 
 				bool ok = false;
+
 				const qulonglong value =
 					text.toULongLong(&ok, 10);
 
@@ -1459,7 +2393,8 @@ ValidateSamplingParameters(
 					static_cast<qulonglong>(
 						std::numeric_limits<
 						quint32>::max())) {
-					errors->append(
+					append_error(
+						field,
 						tr("%1发生无符号整数溢出，"
 							"最大值为 4294967295。")
 						.arg(label));
@@ -1470,38 +2405,47 @@ ValidateSamplingParameters(
 		};
 
 	const auto parse_spacing =
-		[this, errors](
+		[this, &append_error](
+			QWidget* field,
 			const QString& label,
 			const QString& input,
 			double* output) {
 				const QString text = input.trimmed();
 
 				if (text.isEmpty()) {
-					errors->append(
+					append_error(
+						field,
 						tr("%1不能为空。").arg(label));
 					return;
 				}
 
 				if (!kRealNumberExpression
 					.match(text).hasMatch()) {
-					errors->append(
-						tr("%1必须是数字。").arg(label));
+					append_error(
+						field,
+						tr("%1必须是数字。")
+						.arg(label));
 					return;
 				}
 
 				bool ok = false;
+
 				const double value =
 					text.toDouble(&ok);
 
 				if (!ok || !std::isfinite(value)) {
-					errors->append(
-						tr("%1发生数值溢出。").arg(label));
+					append_error(
+						field,
+						tr("%1发生数值溢出。")
+						.arg(label));
 					return;
 				}
 
 				if (value <= 0.0) {
-					errors->append(
-						tr("%1必须大于 0。").arg(label));
+					append_error(
+						field,
+						tr("%1必须大于 0。")
+						.arg(label));
 					return;
 				}
 
@@ -1511,24 +2455,29 @@ ValidateSamplingParameters(
 	if (method ==
 		sampling::SamplingMethod::kSimpleRandom) {
 		parse_positive_integer(
+			sample_count_line_edit_,
 			tr("样本数量"),
 			sample_count_line_edit_->text(),
 			&parameters->sample_count);
 
 		parse_seed(
+			simple_random_seed_line_edit_,
 			tr("简单随机抽样的随机种子"),
 			simple_random_seed_line_edit_->text(),
 			&parameters->random_seed);
+
 	}
 	else if (
 		method ==
 		sampling::SamplingMethod::kSystematic) {
 		parse_spacing(
+			x_spacing_line_edit_,
 			tr("X 间距"),
 			x_spacing_line_edit_->text(),
 			&parameters->x_spacing);
 
 		parse_spacing(
+			y_spacing_line_edit_,
 			tr("Y 间距"),
 			y_spacing_line_edit_->text(),
 			&parameters->y_spacing);
@@ -1538,6 +2487,7 @@ ValidateSamplingParameters(
 			isChecked();
 
 		parse_seed(
+			systematic_seed_line_edit_,
 			tr("系统抽样的随机种子"),
 			systematic_seed_line_edit_->text(),
 			&parameters->random_seed);
@@ -1565,9 +2515,9 @@ ValidateSamplingParameters(
 			currentText().trimmed();
 
 		parse_positive_integer(
+			stratified_sample_count_line_edit_,
 			tr("分层抽样总样本数量"),
-			stratified_sample_count_line_edit_->
-			text(),
+			stratified_sample_count_line_edit_->text(),
 			&parameters->sample_count);
 
 		if (parameters->stratification_source ==
@@ -1576,21 +2526,33 @@ ValidateSamplingParameters(
 			if (parameters->
 				stratification_layer_path
 				.isEmpty()) {
-				errors->append(
+				append_error(
+					stratification_layer_path_line_edit_,
 					tr("尚未选择外部分层图层。"));
 			}
 
 			if (parameters->
 				stratification_field
 				.isEmpty()) {
-				errors->append(
+				if (!parameters->
+					stratification_layer_path
+					.isEmpty()) {
+					append_error(
+						stratification_layer_path_line_edit_,
+						tr("当前外部分层图层没有可用的"
+							"分层字段，请重新选择或检查图层。"));
+				}
+
+				append_error(
+					stratification_field_combo_box_,
 					tr("尚未选择分层字段。"));
 			}
 		}
 
 		if (require_preview &&
 			!stratum_plan_valid_) {
-			errors->append(
+			append_error(
+				refresh_stratum_plan_button_,
 				tr("尚未读取当前参数对应的"
 					"分层统计和计划。"));
 		}
@@ -1607,11 +2569,13 @@ ValidateSamplingParameters(
 			currentText().trimmed();
 
 		parse_positive_integer(
+			cluster_count_line_edit_,
 			tr("抽取群数量"),
 			cluster_count_line_edit_->text(),
 			&parameters->cluster_count);
 
 		parse_positive_integer(
+			samples_per_cluster_line_edit_,
 			tr("每群样本数"),
 			samples_per_cluster_line_edit_->text(),
 			&parameters->samples_per_cluster);
@@ -1619,21 +2583,33 @@ ValidateSamplingParameters(
 		if (parameters->
 			cluster_layer_path
 			.isEmpty()) {
-			errors->append(
+			append_error(
+				cluster_layer_path_line_edit_,
 				tr("尚未选择群单元图层。"));
 		}
 
 		if (parameters->
 			cluster_id_field
 			.isEmpty()) {
-			errors->append(
+			if (!parameters->
+				cluster_layer_path
+				.isEmpty()) {
+				append_error(
+					cluster_layer_path_line_edit_,
+					tr("当前群单元图层没有可用的"
+						"群编号字段，请重新选择或检查图层。"));
+			}
+
+			append_error(
+				cluster_id_field_combo_box_,
 				tr("尚未选择群编号字段，"
 					"或所选字段不存在。"));
 		}
 
 		if (require_preview &&
 			!cluster_info_valid_) {
-			errors->append(
+			append_error(
+				refresh_cluster_info_button_,
 				tr("尚未读取当前群字段的"
 					"可用群数量。"));
 		}
@@ -1641,7 +2617,8 @@ ValidateSamplingParameters(
 		if (cluster_info_valid_ &&
 			parameters->cluster_count >
 			available_cluster_count_) {
-			errors->append(
+			append_error(
+				cluster_count_line_edit_,
 				tr("抽取群数量 %1 超过可用群数量 %2。")
 				.arg(parameters->cluster_count)
 				.arg(available_cluster_count_));
@@ -1656,9 +2633,113 @@ ValidateSamplingParameters(
 }
 
 void RemoteSamplingValidator::
+ApplySamplingFieldErrors(
+	const QHash<QWidget*, QStringList>&
+	field_errors) {
+	for (auto it =
+		sampling_field_error_labels_.cbegin();
+		it !=
+		sampling_field_error_labels_.cend();
+		++it) {
+		QWidget* const field = it.key();
+		QLabel* const error_label = it.value();
+
+		if (field == nullptr ||
+			error_label == nullptr) {
+			continue;
+		}
+
+		const QStringList messages =
+			field_errors.value(field);
+
+		const bool has_error =
+			!messages.isEmpty();
+
+		error_label->setText(
+			has_error
+			? tr("[错误] %1").arg(
+				messages.join(
+					QStringLiteral(" ")))
+			: QString());
+
+		error_label->setVisible(has_error);
+
+		UiTheme::SetFeedbackState(
+			error_label,
+			has_error
+			? UiTheme::FeedbackState::kError
+			: UiTheme::FeedbackState::kNone);
+
+		UiTheme::SetFeedbackState(
+			field,
+			has_error
+			? UiTheme::FeedbackState::kError
+			: UiTheme::FeedbackState::kNone);
+	}
+}
+
+void RemoteSamplingValidator::
+FocusFirstInvalidSamplingField(
+	const QHash<QWidget*, QStringList>&
+	field_errors) {
+	QWidget* const ordered_fields[] = {
+		sample_count_line_edit_,
+		simple_random_seed_line_edit_,
+		x_spacing_line_edit_,
+		y_spacing_line_edit_,
+		systematic_seed_line_edit_,
+		stratification_source_combo_box_,
+		stratified_sample_count_line_edit_,
+		allocation_method_combo_box_,
+		stratification_layer_path_line_edit_,
+		stratification_field_combo_box_,
+		refresh_stratum_plan_button_,
+		cluster_layer_path_line_edit_,
+		cluster_id_field_combo_box_,
+		cluster_count_line_edit_,
+		samples_per_cluster_line_edit_,
+		refresh_cluster_info_button_,
+	};
+
+	for (QWidget* field : ordered_fields) {
+		if (field == nullptr ||
+			!field->isVisible() ||
+			field_errors.value(field).isEmpty()) {
+			continue;
+		}
+
+		QWidget* focus_target = field;
+
+		if (field ==
+			stratification_layer_path_line_edit_ &&
+			browse_stratification_layer_button_ !=
+			nullptr) {
+			focus_target =
+				browse_stratification_layer_button_;
+		}
+		else if (
+			field == cluster_layer_path_line_edit_ &&
+			browse_cluster_layer_button_ != nullptr) {
+			focus_target =
+				browse_cluster_layer_button_;
+		}
+
+		if (!focus_target->isVisible() ||
+			!focus_target->isEnabled()) {
+			continue;
+		}
+
+		focus_target->setFocus(
+			Qt::OtherFocusReason);
+		return;
+	}
+}
+
+void RemoteSamplingValidator::
 RefreshSamplingDesign() {
 	if (sampling_method_combo_box_ == nullptr ||
 		sampling_parameter_stack_ == nullptr ||
+		sampling_preview_stack_ == nullptr ||
 		sampling_summary_label_ == nullptr ||
 		sampling_error_label_ == nullptr ||
 		generate_samples_button_ == nullptr) {
@@ -1674,15 +2755,49 @@ RefreshSamplingDesign() {
 		sampling_method_combo_box_->
 		currentIndex());
 
+	sampling_preview_stack_->setCurrentIndex(
+		sampling_method_combo_box_->
+		currentIndex());
+
 	sampling::SamplingParameters parameters;
 	QStringList errors;
+	QHash<QWidget*, QStringList> field_errors;
+
+	// 刷新预览期间，计划暂时无效是正常中间状态。
+	// 这里只控制界面反馈；生成和刷新入口仍执行各自的完整验证。
+	const bool require_preview =
+		!is_sampling_busy_;
 
 	const bool is_valid =
 		ValidateSamplingParameters(
 			&parameters,
-			&errors);
+			&errors,
+			require_preview,
+			true,
+			&field_errors);
+
+	ApplySamplingFieldErrors(field_errors);
 
 	QString summary;
+
+	QString summary_tool_tip;
+
+	const auto elide_summary_path =
+		[this](const QString& path) {
+		const QString native_path =
+			QDir::toNativeSeparators(
+				path.trimmed());
+
+		if (native_path.isEmpty()) {
+			return tr("未选择");
+		}
+
+		return sampling_summary_label_->
+			fontMetrics().elidedText(
+				native_path,
+				Qt::ElideMiddle,
+				kSamplingSummaryPathMaximumWidth);
+		};
 
 	if (method ==
 		sampling::SamplingMethod::kSimpleRandom) {
@@ -1740,8 +2855,9 @@ RefreshSamplingDesign() {
 				sampling::StratificationSource::
 				kClassificationMap
 				? tr("不适用")
-				: stratification_layer_path_line_edit_->
-				text())
+				: elide_summary_path(
+					stratification_layer_path_line_edit_->
+					text()))
 			.arg(
 				source ==
 				sampling::StratificationSource::
@@ -1765,6 +2881,14 @@ RefreshSamplingDesign() {
 				? tr("已读取，共 %1 层")
 				.arg(stratum_plan_.size())
 				: tr("未读取或已失效"));
+		if (source ==
+			sampling::StratificationSource::
+			kExternalLayer) {
+			summary_tool_tip =
+				QDir::toNativeSeparators(
+					stratification_layer_path_line_edit_->
+					text());
+		}
 	}
 	else {
 		summary =
@@ -1774,8 +2898,8 @@ RefreshSamplingDesign() {
 				"抽取群数量：%3\n"
 				"每群样本数：%4\n"
 				"可用群数量：%5")
-			.arg(cluster_layer_path_line_edit_->
-				text())
+			.arg(elide_summary_path(
+				cluster_layer_path_line_edit_->text()))
 			.arg(cluster_id_field_combo_box_->
 				currentText())
 			.arg(cluster_count_line_edit_->text())
@@ -1786,13 +2910,28 @@ RefreshSamplingDesign() {
 				? QString::number(
 					available_cluster_count_)
 				: tr("尚未读取"));
+		summary_tool_tip =
+			QDir::toNativeSeparators(
+				cluster_layer_path_line_edit_->
+				text());
 	}
 
 	sampling_summary_label_->setText(summary);
+	sampling_summary_label_->setToolTip(
+		summary_tool_tip);
 
-	if (is_valid) {
+	if (is_sampling_busy_) {
 		sampling_error_label_->setText(
-			tr("参数有效，可以生成样本。"));
+			tr("[处理中] %1")
+			.arg(sampling_progress_bar_->format()));
+
+		UiTheme::SetFeedbackState(
+			sampling_error_label_,
+			UiTheme::FeedbackState::kWarning);
+	}
+	else if (is_valid) {
+		sampling_error_label_->setText(
+			tr("[参数有效] 可以生成样本。"));
 
 		UiTheme::SetFeedbackState(
 			sampling_error_label_,
@@ -1800,7 +2939,7 @@ RefreshSamplingDesign() {
 	}
 	else {
 		sampling_error_label_->setText(
-			tr("请修正：\n• %1")
+			tr("[参数无效] 请修正：\n• %1")
 			.arg(errors.join(
 				QStringLiteral("\n• "))));
 
@@ -1816,15 +2955,32 @@ RefreshSamplingDesign() {
 }
 
 void RemoteSamplingValidator::
-SetSamplingBusy(bool busy) {
+SetSamplingBusy(
+	bool busy,
+	const QString& progress_text) {
 	if (is_sampling_busy_ == busy) {
 		return;
 	}
 
 	is_sampling_busy_ = busy;
 
-	sampling_method_combo_box_->setEnabled(!busy);
-	sampling_parameter_stack_->setEnabled(!busy);
+	const bool controls_enabled =
+		!busy && !is_batch_running_;
+
+	sampling_method_combo_box_->setEnabled(
+		controls_enabled);
+
+	sampling_parameter_stack_->setEnabled(
+		controls_enabled);
+
+	sampling_preview_stack_->setEnabled(
+		controls_enabled);
+
+	if (busy && !progress_text.isEmpty()) {
+		sampling_progress_bar_->setFormat(
+			progress_text);
+	}
+
 	sampling_progress_bar_->setVisible(busy);
 
 	if (busy) {
@@ -1857,16 +3013,23 @@ HandleGenerateSamples() {
 
 	sampling::SamplingParameters parameters;
 	QStringList errors;
+	QHash<QWidget*, QStringList> field_errors;
 
 	if (!ValidateSamplingParameters(
 		&parameters,
-		&errors)) {
+		&errors,
+		true,
+		true,
+		&field_errors)) {
 		RefreshSamplingDesign();
 
 		QMessageBox::warning(
 			this,
 			tr("无法生成样本"),
 			errors.join(QStringLiteral("\n")));
+
+		FocusFirstInvalidSamplingField(
+			field_errors);
 
 		return;
 	}
@@ -1882,8 +3045,8 @@ HandleGenerateSamples() {
 				this,
 				tr("替换已有样本"),
 				tr("当前工程已有 %1 个样本和 %2 条确认记录。\n\n"
-					"只有 B 成功返回新样本后，旧样本和确认记录"
-					"才会被清除；取消或生成失败不会改变现有结果。"
+					"仅在新样本成功生成后，旧样本和确认记录才会被清除；"
+					"取消或生成失败不会改变现有结果。"
 					"\n\n是否继续？")
 				.arg(task_state_.samples.size())
 				.arg(task_state_.review_records.size()),
@@ -1904,7 +3067,9 @@ HandleGenerateSamples() {
 	// 只能向临时容器写入。B 失败时绝不能动 task_state_。
 	QVector<sampling::Sample> next_samples;
 
-	SetSamplingBusy(true);
+	SetSamplingBusy(
+		true,
+		tr("正在生成样本……"));
 
 	statusBar()->showMessage(
 		tr("正在生成样本……"));
@@ -1921,6 +3086,14 @@ HandleGenerateSamples() {
 	SetSamplingBusy(false);
 
 	if (!result.ok) {
+		sampling_error_label_->setText(
+			tr("[生成失败] %1")
+			.arg(result.message));
+
+		UiTheme::SetFeedbackState(
+			sampling_error_label_,
+			UiTheme::FeedbackState::kError);
+
 		// 对话框正文直接显示 B 的原始错误信息。
 		QMessageBox::critical(
 			this,
@@ -1945,14 +3118,20 @@ HandleGenerateSamples() {
 		next_samples,
 		&sample_validation_error)) {
 		const QString message =
-			tr("同学 B 返回的样本数据无效：\n%1")
+			tr("抽样接口返回的样本数据无效：\n%1")
 			.arg(sample_validation_error);
 
 		QMessageBox::critical(
 			this,
 			tr("样本数据无效"),
 			message);
+		sampling_error_label_->setText(
+			tr("[生成失败] %1")
+			.arg(sample_validation_error));
 
+		UiTheme::SetFeedbackState(
+			sampling_error_label_,
+			UiTheme::FeedbackState::kError);
 		AppendLog(
 			tr("[抽样][接口校验失败] %1")
 			.arg(sample_validation_error));
@@ -1985,7 +3164,13 @@ HandleGenerateSamples() {
 
 	// 该函数一次完成地图、图层节点、表格和统计刷新。
 	RefreshSampleViews();
+	sampling_error_label_->setText(
+		tr("[生成成功] 已生成 %1 个样本。")
+		.arg(task_state_.samples.size()));
 
+	UiTheme::SetFeedbackState(
+		sampling_error_label_,
+		UiTheme::FeedbackState::kSuccess);
 	if (sample_points_layer_item_ != nullptr) {
 		layer_tree_widget_->setCurrentItem(
 			sample_points_layer_item_);

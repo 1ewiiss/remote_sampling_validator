@@ -16,24 +16,89 @@
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QTreeWidgetItem>
+#include <QtGui/QFont>
+#include <QtGui/QIcon>
+#include <QtWidgets/QStyle>
 
 using remote_sampling_validator_internal::FormatExtent;
 using remote_sampling_validator_internal::SelectCsvExportPath;
 using remote_sampling_validator_internal::ValidateImportedSamples;
 
+namespace {
+
+	QTreeWidgetItem* AddMetadataRow(
+		QTreeWidget* tree_widget,
+		const QString& property,
+		const QString& value,
+		bool primary,
+		const QIcon& icon = QIcon()) {
+		if (tree_widget == nullptr) {
+			return nullptr;
+		}
+
+		auto* item =
+			new QTreeWidgetItem(tree_widget);
+
+		item->setText(0, property);
+		item->setText(1, value);
+		item->setToolTip(1, value);
+
+		if (!icon.isNull()) {
+			item->setIcon(0, icon);
+		}
+
+		if (primary) {
+			QFont property_font = item->font(0);
+			property_font.setWeight(QFont::DemiBold);
+
+			QFont value_font = item->font(1);
+			value_font.setWeight(QFont::DemiBold);
+
+			item->setFont(0, property_font);
+			item->setFont(1, value_font);
+		}
+
+		return item;
+	}
+
+}  // namespace
+
+void RemoteSamplingValidator::SetMetadataTreeEmptyState(
+	QTreeWidget* tree_widget,
+	const QString& message) {
+	if (tree_widget == nullptr) {
+		return;
+	}
+
+	tree_widget->clear();
+
+	AddMetadataRow(
+		tree_widget,
+		tr("状态"),
+		message,
+		true,
+		style()->standardIcon(
+			QStyle::SP_MessageBoxInformation));
+}
+
 void RemoteSamplingValidator::ShowClassificationMapError(
     const QString& file_path,
     const QString& reason) {
-    const QString display_path =
-        QDir::toNativeSeparators(file_path);
+	const QString display_path =
+		file_path.trimmed().isEmpty()
+		? tr("未提供路径")
+		: QDir::toNativeSeparators(file_path);
 
     const QString display_reason =
         reason.trimmed().isEmpty()
         ? tr("未知错误。")
         : reason;
 
-    const QString error_message =
-        tr("无法加载所选分类图：\n%1\n\n原因：%2")
+	const QString error_message =
+		tr("无法加载所选分类图：\n%1\n\n"
+			"原因：%2\n\n"
+			"恢复建议：确认文件存在、格式受 GDAL 支持且未被占用，"
+			"然后重新选择。现有任务数据不会被提交替换。")
         .arg(display_path)
         .arg(display_reason);
 
@@ -147,10 +212,14 @@ void RemoteSamplingValidator::ShowStudyAreaError(
         ? tr("未知错误。")
         : reason;
 
-    const QString error_message =
-        tr("无法加载所选研究区：\n%1\n\n原因：%2")
-        .arg(display_path)
-        .arg(display_reason);
+	const QString error_message =
+		tr("无法加载所选研究区：\n%1\n\n"
+			"原因：%2\n\n"
+			"恢复建议：确认分类图已经加载，研究区包含有效的 "
+			"Polygon 或 MultiPolygon，并且坐标系可以转换，"
+			"然后重新选择。现有研究区保持不变。")
+		.arg(display_path)
+		.arg(display_reason);
 
     QMessageBox::critical(
         this,
@@ -182,19 +251,25 @@ ShowSamplePointsError(
         ? tr("未知错误。")
         : reason;
 
-    QMessageBox::critical(
-        this,
-        tr("样本点导入失败"),
-        tr("无法导入样本点：\n%1\n\n原因：%2")
-        .arg(
-            display_path,
-            display_reason));
+	const QString error_message =
+		tr("无法导入样本点：\n%1\n\n"
+			"原因：%2\n\n"
+			"恢复建议：确认分类图已经加载、样本字段格式正确且"
+			"坐标系可以转换，然后重新导入。现有样本保持不变。")
+		.arg(
+			display_path,
+			display_reason);
 
-    AppendLog(
-        tr("[样本][错误] 导入失败：%1；原因：%2")
-        .arg(
-            display_path,
-            display_reason));
+	QMessageBox::critical(
+		this,
+		tr("样本点导入失败"),
+		error_message);
+
+	AppendLog(
+		tr("[样本][错误] 导入失败：%1；原因：%2")
+		.arg(
+			display_path,
+			display_reason));
 
     statusBar()->showMessage(
         tr("样本点导入失败"),
@@ -265,35 +340,52 @@ void RemoteSamplingValidator::ApplyStudyAreaLoadResult(
 
 	study_area_metadata_tree_widget_->clear();
 
-	const auto add_metadata_row =
-		[this](const QString& property,
-			const QString& value) {
-				auto* item = new QTreeWidgetItem(
-					study_area_metadata_tree_widget_);
-				item->setText(0, property);
-				item->setText(1, value);
-				item->setToolTip(1, value);
-		};
+	const QString file_name =
+		QFileInfo(absolute_path).fileName();
 
-	add_metadata_row(
-		tr("路径"),
-		display_path);
+	AddMetadataRow(
+		study_area_metadata_tree_widget_,
+		tr("状态"),
+		tr("已加载"),
+		true,
+		style()->standardIcon(
+			QStyle::SP_DialogApplyButton));
 
-	add_metadata_row(
-		tr("几何类型"),
-		display_geometry_type);
+	AddMetadataRow(
+		study_area_metadata_tree_widget_,
+		tr("文件名"),
+		file_name,
+		true);
 
-	add_metadata_row(
-		tr("要素数量"),
-		QString::number(feature_count));
-
-	add_metadata_row(
+	AddMetadataRow(
+		study_area_metadata_tree_widget_,
 		tr("坐标系"),
-		display_coordinate_system);
+		display_coordinate_system,
+		true);
 
-	add_metadata_row(
+	AddMetadataRow(
+		study_area_metadata_tree_widget_,
 		tr("空间范围"),
-		display_extent);
+		display_extent,
+		true);
+
+	AddMetadataRow(
+		study_area_metadata_tree_widget_,
+		tr("要素数量"),
+		QString::number(feature_count),
+		true);
+
+	AddMetadataRow(
+		study_area_metadata_tree_widget_,
+		tr("几何类型"),
+		display_geometry_type,
+		false);
+
+	AddMetadataRow(
+		study_area_metadata_tree_widget_,
+		tr("完整路径"),
+		display_path,
+		false);
 
 	// 节点只创建一次；后续加载只更新内容。
 	{
@@ -492,61 +584,62 @@ LoadClassificationMap(
 		: display_data
 		.coordinate_system;
 
-	classification_metadata_tree_widget_->
-		clear();
+	classification_metadata_tree_widget_->clear();
 
-	const auto add_metadata_row =
-		[this](
-			const QString& property,
-			const QString& value) {
-				auto* item =
-					new QTreeWidgetItem(
-						classification_metadata_tree_widget_);
+	const QString file_name =
+		QFileInfo(absolute_path).fileName();
 
-				item->setText(
-					0,
-					property);
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
+		tr("状态"),
+		tr("已加载"),
+		true,
+		style()->standardIcon(
+			QStyle::SP_DialogApplyButton));
 
-				item->setText(
-					1,
-					value);
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
+		tr("文件名"),
+		file_name,
+		true);
 
-				item->setToolTip(
-					1,
-					value);
-		};
-
-	add_metadata_row(
-		tr("路径"),
-		display_path);
-
-	add_metadata_row(
-		tr("宽"),
-		QString::number(
-			raster_info.width));
-
-	add_metadata_row(
-		tr("高"),
-		QString::number(
-			raster_info.height));
-
-	add_metadata_row(
-		tr("波段数"),
-		QString::number(
-			raster_info.band_count));
-
-	add_metadata_row(
-		tr("数据类型"),
-		raster_info.data_type_name);
-
-	add_metadata_row(
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
 		tr("坐标系"),
-		display_coordinate_system);
+		display_coordinate_system,
+		true);
 
-	add_metadata_row(
-		tr("范围"),
-		FormatExtent(
-			display_data.extent));
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
+		tr("空间范围"),
+		FormatExtent(display_data.extent),
+		true);
+
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
+		tr("栅格尺寸（列 × 行）"),
+		tr("%1 × %2")
+		.arg(raster_info.width)
+		.arg(raster_info.height),
+		true);
+
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
+		tr("波段数"),
+		QString::number(raster_info.band_count),
+		false);
+
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
+		tr("数据类型"),
+		raster_info.data_type_name,
+		false);
+
+	AddMetadataRow(
+		classification_metadata_tree_widget_,
+		tr("完整路径"),
+		display_path,
+		false);
 
 	{
 		QSignalBlocker blocker(
@@ -628,6 +721,10 @@ LoadClassificationMap(
 	// 分类图变化后，按类别分层的旧统计已经失效。
 	InvalidateStratumPlan();
 	RefreshSamplingDesign();
+
+	if (!is_restoring_state_) {
+		has_active_task_ = true;
+	}
 
 	MarkDirty();
 	return true;
@@ -1026,30 +1123,55 @@ UpdateSampleLayerNode() {
 	const int sample_count =
 		task_state_.samples.size();
 
+	const bool has_associated_file =
+		!task_state_.sample_path.isEmpty();
+
 	const QString display_path =
-		task_state_.sample_path.isEmpty()
-		? tr("内存中的样本列表")
-		: QDir::toNativeSeparators(
-			task_state_.sample_path);
+		has_associated_file
+		? QDir::toNativeSeparators(
+			task_state_.sample_path)
+		: tr("任务内生成，尚未关联文件");
 
 	sample_metadata_tree_widget_->clear();
 
-	auto* path_item =
-		new QTreeWidgetItem(
-			sample_metadata_tree_widget_);
+	AddMetadataRow(
+		sample_metadata_tree_widget_,
+		tr("状态"),
+		tr("已就绪"),
+		true,
+		style()->standardIcon(
+			QStyle::SP_DialogApplyButton));
 
-	path_item->setText(0, tr("路径"));
-	path_item->setText(1, display_path);
-	path_item->setToolTip(1, display_path);
+	AddMetadataRow(
+		sample_metadata_tree_widget_,
+		tr("来源"),
+		has_associated_file
+		? tr("关联文件")
+		: tr("任务内生成"),
+		true);
 
-	auto* total_item =
-		new QTreeWidgetItem(
-			sample_metadata_tree_widget_);
+	if (has_associated_file) {
+		AddMetadataRow(
+			sample_metadata_tree_widget_,
+			tr("文件名"),
+			QFileInfo(
+				task_state_.sample_path).fileName(),
+			true);
+	}
 
-	total_item->setText(0, tr("样本总数"));
-	total_item->setText(
-		1,
-		QString::number(sample_count));
+	AddMetadataRow(
+		sample_metadata_tree_widget_,
+		tr("样本总数"),
+		QString::number(sample_count),
+		true);
+
+	if (has_associated_file) {
+		AddMetadataRow(
+			sample_metadata_tree_widget_,
+			tr("完整路径"),
+			display_path,
+			false);
+	}
 
 	{
 		QSignalBlocker blocker(
@@ -1187,11 +1309,20 @@ void RemoteSamplingValidator::HandleLayerItemChanged(
 
 void RemoteSamplingValidator::HandleCurrentLayerChanged(
 	QTreeWidgetItem* current,
-	QTreeWidgetItem* /* previous */) {
+	QTreeWidgetItem* previous) {
+	if (previous != nullptr) {
+		previous->setIcon(0, QIcon());
+	}
+
 	if (current == nullptr ||
 		map_canvas_ == nullptr) {
 		return;
 	}
+
+	current->setIcon(
+		0,
+		style()->standardIcon(
+			QStyle::SP_ArrowRight));
 
 	const QString layer_type =
 		current->data(

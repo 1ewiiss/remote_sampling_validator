@@ -3,6 +3,7 @@
 #include "ui_remote_sampling_validator.h"
 #include "src/ui/ui_theme.h"
 #include "src/core/environment_checker.h"
+#include "src/ui/remote_sampling_validator_internal.h"
 
 #include <QtGui/QKeySequence>
 #include <QtWidgets/QAction>
@@ -23,6 +24,13 @@
 #include <QtWidgets/QToolBar>
 #include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QVBoxLayout>
+#include <QtCore/QList>
+#include <QtCore/QStringList>
+#include <QtWidgets/QTabBar>
+#include <QtGui/QIcon>
+#include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QStyle>
 
 void RemoteSamplingValidator::AppendLog(
 	const QString& message) {
@@ -40,6 +48,221 @@ void RemoteSamplingValidator::AppendLog(
 		.arg(
 			task_name,
 			message));
+}
+
+void RemoteSamplingValidator::RefreshTaskHomePage() {
+	if (task_home_task_label_ == nullptr ||
+		task_home_status_tree_widget_ == nullptr ||
+		task_home_next_step_label_ == nullptr ||
+		task_home_primary_button_ == nullptr) {
+		return;
+	}
+
+	const bool classification_ready =
+		!task_state_.classification_map_path.isEmpty();
+
+	const bool study_area_ready =
+		!task_state_.study_area_path.isEmpty();
+
+	const bool samples_ready =
+		!task_state_.samples.isEmpty();
+
+	const bool accuracy_report_ready =
+		task_state_.has_valid_accuracy_report;
+
+	const bool has_old_report =
+		!task_state_.accuracy_report.class_list.isEmpty() ||
+		task_state_.accuracy_report.total_samples > 0;
+
+	int pending_sample_count = 0;
+	int eligible_sample_count = 0;
+
+	for (const sampling::Sample& sample :
+		task_state_.samples) {
+		if (sample.review_status ==
+			sampling::ReviewStatus::kPending) {
+			++pending_sample_count;
+		}
+
+		if (remote_sampling_validator_internal::
+			IsSampleEligibleForAccuracy(sample)) {
+			++eligible_sample_count;
+		}
+	}
+
+	task_home_task_label_->setText(
+		has_active_task_
+		? tr("当前任务：%1").arg(task_state_.task_name)
+		: tr("当前没有活动任务"));
+
+	task_home_status_tree_widget_->clear();
+
+	const auto add_status_row =
+		[this](
+			const QString& resource_name,
+			const QString& status_text,
+			QStyle::StandardPixmap icon_type) {
+				auto* item =
+					new QTreeWidgetItem(
+						task_home_status_tree_widget_);
+
+				item->setText(0, resource_name);
+				item->setText(1, status_text);
+				item->setIcon(
+					0,
+					style()->standardIcon(icon_type));
+		};
+
+	if (!has_active_task_) {
+		add_status_row(
+			tr("分类图"),
+			tr("等待创建任务"),
+			QStyle::SP_MessageBoxInformation);
+		add_status_row(
+			tr("研究区"),
+			tr("等待创建任务"),
+			QStyle::SP_MessageBoxInformation);
+		add_status_row(
+			tr("样本点"),
+			tr("等待创建任务"),
+			QStyle::SP_MessageBoxInformation);
+		add_status_row(
+			tr("精度报告"),
+			tr("等待创建任务"),
+			QStyle::SP_MessageBoxInformation);
+	}
+	else {
+		add_status_row(
+			tr("分类图"),
+			classification_ready
+			? tr("已就绪")
+			: tr("待加载"),
+			classification_ready
+			? QStyle::SP_DialogApplyButton
+			: QStyle::SP_MessageBoxInformation);
+
+		add_status_row(
+			tr("研究区"),
+			study_area_ready
+			? tr("已就绪")
+			: tr("待加载"),
+			study_area_ready
+			? QStyle::SP_DialogApplyButton
+			: QStyle::SP_MessageBoxInformation);
+
+		add_status_row(
+			tr("样本点"),
+			samples_ready
+			? tr("已就绪，共 %1 个；精度有效 %2 个；待确认 %3 个")
+			.arg(task_state_.samples.size())
+			.arg(eligible_sample_count)
+			.arg(pending_sample_count)
+			: tr("待生成或导入"),
+			samples_ready
+			? QStyle::SP_DialogApplyButton
+			: QStyle::SP_MessageBoxInformation);
+
+		QString report_status = tr("待生成");
+		QStyle::StandardPixmap report_icon =
+			QStyle::SP_MessageBoxInformation;
+
+		if (accuracy_report_ready) {
+			report_status = tr("已就绪");
+			report_icon = QStyle::SP_DialogApplyButton;
+		}
+		else if (has_old_report) {
+			report_status = tr("已有旧报告，需要重新生成");
+			report_icon = QStyle::SP_MessageBoxWarning;
+		}
+
+		add_status_row(
+			tr("精度报告"),
+			report_status,
+			report_icon);
+	}
+
+	UiTheme::SetFeedbackState(
+		task_home_next_step_label_,
+		UiTheme::FeedbackState::kNone);
+
+	if (!has_active_task_) {
+		task_home_next_step_label_->setText(
+			tr("下一步：新建验证任务，然后加载分类图和研究区。"));
+		task_home_primary_button_->setText(
+			tr("新建任务"));
+		return;
+	}
+
+	if (!classification_ready) {
+		task_home_next_step_label_->setText(
+			tr("下一步：加载分类图。分类图是研究区和样本坐标处理的基础。"));
+		task_home_primary_button_->setText(
+			tr("添加分类图"));
+		return;
+	}
+
+	if (!study_area_ready) {
+		task_home_next_step_label_->setText(
+			tr("下一步：加载研究区，限定抽样和精度评价的空间范围。"));
+		task_home_primary_button_->setText(
+			tr("添加研究区"));
+		return;
+	}
+
+	if (!samples_ready) {
+		task_home_next_step_label_->setText(
+			tr("下一步：前往抽样设计生成样本，"
+				"也可以通过数据菜单导入已有样本。"));
+		task_home_primary_button_->setText(
+			tr("开始抽样设计"));
+		return;
+	}
+
+	if (pending_sample_count > 0) {
+		task_home_next_step_label_->setText(
+			accuracy_report_ready
+			? tr("下一步：仍有 %1 个样本待确认。"
+				"当前报告仅覆盖已确认的有效样本；"
+				"继续确认后需要重新生成报告。")
+			.arg(pending_sample_count)
+			: tr("下一步：继续确认剩余 %1 个样本。")
+			.arg(pending_sample_count));
+
+		task_home_primary_button_->setText(
+			tr("继续样本确认"));
+		return;
+	}
+
+	if (!accuracy_report_ready &&
+		eligible_sample_count <= 0) {
+		task_home_next_step_label_->setText(
+			tr("下一步：当前没有可用于精度评价的样本。"
+				"请检查真实类别、质量等级和分类值。"));
+
+		task_home_primary_button_->setText(
+			tr("检查样本确认"));
+		return;
+	}
+
+	if (!accuracy_report_ready) {
+		task_home_next_step_label_->setText(
+			tr("下一步：已有 %1 个精度有效样本，请生成精度报告。")
+			.arg(eligible_sample_count));
+
+		task_home_primary_button_->setText(
+			tr("前往精度评价"));
+		return;
+	}
+
+	task_home_next_step_label_->setText(
+		tr("任务完整：分类图、研究区、样本点和精度报告均已就绪。"));
+
+	UiTheme::SetFeedbackState(
+		task_home_next_step_label_,
+		UiTheme::FeedbackState::kSuccess);
+
+	task_home_primary_button_->setText(
+		tr("查看精度评价"));
 }
 
 void RemoteSamplingValidator::CheckCoreEnvironment() {
@@ -129,6 +352,80 @@ void RemoteSamplingValidator::CreateActions() {
 	zoom_in_action_->setShortcut(QKeySequence::ZoomIn);
 	zoom_out_action_->setShortcut(QKeySequence::ZoomOut);
 
+	const auto set_action_help =
+		[this](QAction* action, const QString& description) {
+		if (action == nullptr) {
+			return;
+		}
+
+		action->setStatusTip(description);
+
+		const QString shortcut_text =
+			action->shortcut().toString(
+				QKeySequence::NativeText);
+
+		action->setToolTip(
+			shortcut_text.isEmpty()
+			? tr("%1\n快捷键：无").arg(description)
+			: tr("%1\n快捷键：%2")
+			.arg(description, shortcut_text));
+		};
+
+	set_action_help(
+		new_task_action_,
+		tr("创建新的抽样验证任务"));
+	set_action_help(
+		open_task_action_,
+		tr("打开已有抽样验证任务"));
+	set_action_help(
+		save_task_action_,
+		tr("保存当前任务"));
+	set_action_help(
+		exit_action_,
+		tr("退出应用程序"));
+
+	set_action_help(
+		add_classification_map_action_,
+		tr("加载分类栅格数据"));
+	set_action_help(
+		add_study_area_action_,
+		tr("加载研究区矢量数据"));
+	set_action_help(
+		import_sample_points_action_,
+		tr("导入已有样本点"));
+	set_action_help(
+		export_sample_points_action_,
+		tr("将当前样本点导出为 CSV"));
+
+	set_action_help(
+		zoom_in_action_,
+		tr("放大地图"));
+	set_action_help(
+		zoom_out_action_,
+		tr("缩小地图"));
+	set_action_help(
+		pan_action_,
+		tr("启用或关闭地图平移模式"));
+	set_action_help(
+		fit_classification_action_,
+		tr("显示分类图完整范围"));
+	set_action_help(
+		fit_study_area_action_,
+		tr("显示研究区完整范围"));
+	set_action_help(
+		about_action_,
+		tr("查看软件信息"));
+
+	// 只缩短工具栏显示文字，菜单中的完整 Action 文本保持不变。
+	add_classification_map_action_->setIconText(tr("分类图"));
+	add_study_area_action_->setIconText(tr("研究区"));
+	import_sample_points_action_->setIconText(tr("导入样本"));
+	zoom_in_action_->setIconText(tr("放大"));
+	zoom_out_action_->setIconText(tr("缩小"));
+	pan_action_->setIconText(tr("平移"));
+	fit_classification_action_->setIconText(tr("分类图全图"));
+	fit_study_area_action_->setIconText(tr("研究区全图"));
+
 	connect(exit_action_, &QAction::triggered, this, &QWidget::close);
 	connect(
 		new_task_action_,
@@ -184,10 +481,17 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	main_splitter_ = new QSplitter(Qt::Horizontal, ui_->centralWidget);
 	main_splitter_->setObjectName("main_splitter");
 	central_layout->addWidget(main_splitter_);
+	main_splitter_->setChildrenCollapsible(false);
+	main_splitter_->setOpaqueResize(true);
+	main_splitter_->setHandleWidth(6);
+	main_splitter_->setAccessibleName(
+		tr("地图与任务工作区分隔器"));
 
 	map_canvas_ = new MapCanvas(main_splitter_);
 	map_canvas_->setObjectName("map_canvas");
 	main_splitter_->addWidget(map_canvas_);
+	map_canvas_->setMinimumWidth(360);
+	map_canvas_->setAccessibleName(tr("地图工作区"));
 	map_canvas_->SetSampleSelectedCallback(
 		[this](int sample_index) {
 			HandleMapSampleSelected(
@@ -240,56 +544,253 @@ void RemoteSamplingValidator::CreateCentralArea() {
 
 	task_tab_widget_ = new QTabWidget();
 	task_tab_widget_->setObjectName("task_tab_widget");
-	task_tab_widget_->setMinimumWidth(500);
+	task_tab_widget_->setMinimumWidth(400);
 	task_tab_widget_->setDocumentMode(true);
+	task_tab_widget_->setTabPosition(QTabWidget::North);
+	task_tab_widget_->setAccessibleName(tr("任务工作流"));
 
-	auto* task_home_page = new QWidget(task_tab_widget_);
+	QTabBar* const task_tab_bar = task_tab_widget_->tabBar();
+	task_tab_bar->setExpanding(false);
+	task_tab_bar->setMovable(false);
+	task_tab_bar->setUsesScrollButtons(true);
+	task_tab_bar->setElideMode(Qt::ElideRight);
+	task_tab_bar->setFocusPolicy(Qt::StrongFocus);
+	task_tab_bar->setAccessibleName(tr("任务步骤"));
+
+	auto* task_home_page =
+		new QWidget(task_tab_widget_);
 	task_home_page->setObjectName("task_home_page");
 
 	auto* task_home_layout =
 		new QVBoxLayout(task_home_page);
-	task_home_layout->setContentsMargins(24, 24, 24, 24);
-	task_home_layout->setSpacing(16);
+	task_home_layout->setContentsMargins(16, 16, 16, 16);
+	task_home_layout->setSpacing(10);
 
 	auto* task_home_title_label =
 		new QLabel(
-			tr("自动化遥感抽样验证"),
+			tr("遥感抽样验证任务"),
 			task_home_page);
+
 	UiTheme::SetTextRole(
 		task_home_title_label,
 		UiTheme::TextRole::kPageTitle);
 
-	auto* task_home_flow_label =
-		new QLabel(
-			tr("推荐操作流程\n\n"
-				"1. 在“数据导入”中加载分类图和研究区。\n"
-				"2. 在“抽样设计”中选择方法并生成样本。\n"
-				"3. 在“样本确认”中填写真实类别和质量信息。\n"
-				"4. 在“精度评价”中生成并导出精度报告。\n"
-				"5. 保存工程并重新打开，检查任务状态是否完整恢复。\n"
-				"6. 需要处理多个研究区时使用“批处理”。"),
-			task_home_page);
-	task_home_flow_label->setWordWrap(true);
-	task_home_flow_label->setTextInteractionFlags(
-		Qt::TextSelectableByMouse);
-	UiTheme::SetSurfaceRole(
-		task_home_flow_label,
-		UiTheme::SurfaceRole::kAlternate);
+	task_home_task_label_ =
+		new QLabel(task_home_page);
+	task_home_task_label_->setObjectName(
+		"task_home_task_label");
 
-	auto* task_home_tip_label =
-		new QLabel(
-			tr("提示：文件读取、抽样或导出失败时，软件会保留上一次成功结果，"
-				"详细原因可在日志窗口查看。"),
-			task_home_page);
-	task_home_tip_label->setWordWrap(true);
 	UiTheme::SetTextRole(
-		task_home_tip_label,
+		task_home_task_label_,
 		UiTheme::TextRole::kSecondary);
 
+	auto* workflow_title_label =
+		new QLabel(
+			tr("工作流程"),
+			task_home_page);
+
+	UiTheme::SetTextRole(
+		workflow_title_label,
+		UiTheme::TextRole::kSectionTitle);
+
+	auto* workflow_tree_widget =
+		new QTreeWidget(task_home_page);
+	workflow_tree_widget->setObjectName(
+		"task_home_workflow_tree_widget");
+	workflow_tree_widget->setAccessibleName(
+		tr("任务工作流程"));
+	workflow_tree_widget->setColumnCount(2);
+	workflow_tree_widget->setHeaderLabels(
+		QStringList()
+		<< tr("步骤")
+		<< tr("工作内容"));
+	workflow_tree_widget->setRootIsDecorated(false);
+	workflow_tree_widget->setAlternatingRowColors(true);
+	workflow_tree_widget->setUniformRowHeights(true);
+	workflow_tree_widget->setEditTriggers(
+		QAbstractItemView::NoEditTriggers);
+	workflow_tree_widget->setSelectionMode(
+		QAbstractItemView::SingleSelection);
+	workflow_tree_widget->setTextElideMode(
+		Qt::ElideRight);
+	workflow_tree_widget->header()->setSectionResizeMode(
+		0,
+		QHeaderView::ResizeToContents);
+	workflow_tree_widget->header()->setSectionResizeMode(
+		1,
+		QHeaderView::Stretch);
+
+	const QStringList workflow_steps = {
+		tr("01｜数据导入"),
+		tr("02｜抽样设计"),
+		tr("03｜样本确认"),
+		tr("04｜精度评价"),
+		tr("05｜批处理"),
+	};
+
+	const QStringList workflow_descriptions = {
+		tr("加载分类图、研究区或已有样本"),
+		tr("选择抽样方法并生成样本"),
+		tr("填写真实类别和质量信息"),
+		tr("生成并导出精度报告"),
+		tr("处理多个研究区任务"),
+	};
+
+	for (int index = 0;
+		index < workflow_steps.size();
+		++index) {
+		auto* item =
+			new QTreeWidgetItem(
+				workflow_tree_widget);
+
+		item->setText(
+			0,
+			workflow_steps.at(index));
+		item->setText(
+			1,
+			workflow_descriptions.at(index));
+	}
+
+	auto* task_status_title_label =
+		new QLabel(
+			tr("当前任务状态"),
+			task_home_page);
+
+	UiTheme::SetTextRole(
+		task_status_title_label,
+		UiTheme::TextRole::kSectionTitle);
+
+	task_home_status_tree_widget_ =
+		new QTreeWidget(task_home_page);
+	task_home_status_tree_widget_->setObjectName(
+		"task_home_status_tree_widget");
+	task_home_status_tree_widget_->setAccessibleName(
+		tr("当前任务状态"));
+	task_home_status_tree_widget_->setColumnCount(2);
+	task_home_status_tree_widget_->setHeaderLabels(
+		QStringList()
+		<< tr("资源")
+		<< tr("状态"));
+	task_home_status_tree_widget_->setRootIsDecorated(false);
+	task_home_status_tree_widget_->setAlternatingRowColors(true);
+	task_home_status_tree_widget_->setUniformRowHeights(true);
+	task_home_status_tree_widget_->setEditTriggers(
+		QAbstractItemView::NoEditTriggers);
+	task_home_status_tree_widget_->setSelectionMode(
+		QAbstractItemView::SingleSelection);
+	task_home_status_tree_widget_->setTextElideMode(
+		Qt::ElideRight);
+	task_home_status_tree_widget_->header()->setSectionResizeMode(
+		0,
+		QHeaderView::ResizeToContents);
+	task_home_status_tree_widget_->header()->setSectionResizeMode(
+		1,
+		QHeaderView::Stretch);
+
+	task_home_next_step_label_ =
+		new QLabel(task_home_page);
+	task_home_next_step_label_->setObjectName(
+		"task_home_next_step_label");
+	task_home_next_step_label_->setWordWrap(true);
+
+	UiTheme::SetSurfaceRole(
+		task_home_next_step_label_,
+		UiTheme::SurfaceRole::kAlternate);
+
+	task_home_primary_button_ =
+		new QPushButton(task_home_page);
+	task_home_primary_button_->setObjectName(
+		"task_home_primary_button");
+
+	UiTheme::SetControlRole(
+		task_home_primary_button_,
+		UiTheme::ControlRole::kPrimary);
+
+	connect(
+		task_home_primary_button_,
+		&QPushButton::clicked,
+		this,
+		[this]() {
+			if (!has_active_task_) {
+				new_task_action_->trigger();
+				return;
+			}
+
+			if (task_state_
+				.classification_map_path
+				.isEmpty()) {
+				add_classification_map_action_->
+					trigger();
+				return;
+			}
+
+			if (task_state_.study_area_path.isEmpty()) {
+				add_study_area_action_->trigger();
+				return;
+			}
+
+			if (task_state_.samples.isEmpty()) {
+				if (sampling_design_page_index_ >= 0) {
+					task_tab_widget_->setCurrentIndex(
+						sampling_design_page_index_);
+				}
+				return;
+			}
+
+			for (const sampling::Sample& sample :
+				task_state_.samples) {
+				if (sample.review_status ==
+					sampling::ReviewStatus::kPending) {
+					if (sample_confirmation_page_index_ >= 0) {
+						task_tab_widget_->setCurrentIndex(
+							sample_confirmation_page_index_);
+					}
+					return;
+				}
+			}
+
+			if (task_state_.has_valid_accuracy_report) {
+				if (accuracy_evaluation_page_index_ >= 0) {
+					task_tab_widget_->setCurrentIndex(
+						accuracy_evaluation_page_index_);
+				}
+				return;
+			}
+
+			const auto accuracy_selection =
+				remote_sampling_validator_internal::
+				SelectSamplesForAccuracy(task_state_.samples);
+
+			if (accuracy_selection.eligible_samples.isEmpty()) {
+				if (sample_confirmation_page_index_ >= 0) {
+					task_tab_widget_->setCurrentIndex(
+						sample_confirmation_page_index_);
+				}
+				return;
+			}
+
+			if (accuracy_evaluation_page_index_ >= 0) {
+				task_tab_widget_->setCurrentIndex(
+					accuracy_evaluation_page_index_);
+			}
+		});
+
 	task_home_layout->addWidget(task_home_title_label);
-	task_home_layout->addWidget(task_home_flow_label);
-	task_home_layout->addWidget(task_home_tip_label);
-	task_home_layout->addStretch();
+	task_home_layout->addWidget(task_home_task_label_);
+	task_home_layout->addWidget(workflow_title_label);
+	task_home_layout->addWidget(
+		workflow_tree_widget,
+		5);
+	task_home_layout->addWidget(task_status_title_label);
+	task_home_layout->addWidget(
+		task_home_status_tree_widget_,
+		4);
+	task_home_layout->addWidget(
+		task_home_next_step_label_);
+	task_home_layout->addWidget(
+		task_home_primary_button_,
+		0,
+		Qt::AlignRight);
 
 	task_tab_widget_->addTab(
 		task_home_page,
@@ -308,24 +809,53 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		classification_title,
 		UiTheme::TextRole::kSectionTitle);
 
+	const auto configure_metadata_tree =
+		[this](
+			QTreeWidget* tree_widget,
+			const QString& accessible_name,
+			const QString& empty_message) {
+				tree_widget->setAccessibleName(
+					accessible_name);
+				tree_widget->setColumnCount(2);
+				tree_widget->setHeaderLabels(
+					QStringList()
+					<< tr("属性")
+					<< tr("值"));
+				tree_widget->setRootIsDecorated(false);
+				tree_widget->setAlternatingRowColors(true);
+				tree_widget->setUniformRowHeights(true);
+				tree_widget->setAllColumnsShowFocus(true);
+				tree_widget->setEditTriggers(
+					QAbstractItemView::NoEditTriggers);
+				tree_widget->setSelectionMode(
+					QAbstractItemView::SingleSelection);
+				tree_widget->setTextElideMode(
+					Qt::ElideMiddle);
+				tree_widget->setHorizontalScrollBarPolicy(
+					Qt::ScrollBarAlwaysOff);
+
+				tree_widget->header()->setSectionResizeMode(
+					0,
+					QHeaderView::ResizeToContents);
+				tree_widget->header()->setSectionResizeMode(
+					1,
+					QHeaderView::Stretch);
+
+				SetMetadataTreeEmptyState(
+					tree_widget,
+					empty_message);
+		};
+
 	classification_metadata_tree_widget_ =
 		new QTreeWidget(data_import_page);
 	classification_metadata_tree_widget_->setObjectName(
 		"classification_metadata_tree_widget");
-	classification_metadata_tree_widget_->setColumnCount(2);
-	classification_metadata_tree_widget_->setHeaderLabels(
-		QStringList() << tr("属性") << tr("值"));
-	classification_metadata_tree_widget_->setRootIsDecorated(false);
-	classification_metadata_tree_widget_->setAlternatingRowColors(true);
-	classification_metadata_tree_widget_->header()->setSectionResizeMode(
-		0, QHeaderView::ResizeToContents);
-	classification_metadata_tree_widget_->header()->setSectionResizeMode(
-		1, QHeaderView::Stretch);
 
-	auto* initial_item =
-		new QTreeWidgetItem(classification_metadata_tree_widget_);
-	initial_item->setText(0, tr("状态"));
-	initial_item->setText(1, tr("尚未加载分类图"));
+	configure_metadata_tree(
+		classification_metadata_tree_widget_,
+		tr("分类图元数据"),
+		tr("未加载。请点击工具栏“分类图”，"
+			"或使用“数据 > 添加分类图”。"));
 
 	auto* study_area_title =
 		new QLabel(tr("研究区信息"), data_import_page);
@@ -336,38 +866,14 @@ void RemoteSamplingValidator::CreateCentralArea() {
 
 	study_area_metadata_tree_widget_ =
 		new QTreeWidget(data_import_page);
-
 	study_area_metadata_tree_widget_->setObjectName(
 		"study_area_metadata_tree_widget");
 
-	study_area_metadata_tree_widget_->setColumnCount(2);
-
-	study_area_metadata_tree_widget_->setHeaderLabels(
-		QStringList() << tr("属性") << tr("值"));
-
-	study_area_metadata_tree_widget_->setRootIsDecorated(false);
-
-	study_area_metadata_tree_widget_->setAlternatingRowColors(true);
-
-	study_area_metadata_tree_widget_->header()->setSectionResizeMode(
-		0,
-		QHeaderView::ResizeToContents);
-
-	study_area_metadata_tree_widget_->header()->setSectionResizeMode(
-		1,
-		QHeaderView::Stretch);
-
-	auto* study_area_initial_item =
-		new QTreeWidgetItem(
-			study_area_metadata_tree_widget_);
-
-	study_area_initial_item->setText(
-		0,
-		tr("状态"));
-
-	study_area_initial_item->setText(
-		1,
-		tr("尚未加载研究区"));
+	configure_metadata_tree(
+		study_area_metadata_tree_widget_,
+		tr("研究区元数据"),
+		tr("未加载。请先加载分类图，"
+			"再点击工具栏“研究区”。"));
 
 	auto* sample_title =
 		new QLabel(
@@ -379,49 +885,15 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		UiTheme::TextRole::kSectionTitle);
 
 	sample_metadata_tree_widget_ =
-		new QTreeWidget(
-			data_import_page);
+		new QTreeWidget(data_import_page);
+	sample_metadata_tree_widget_->setObjectName(
+		"sample_metadata_tree_widget");
 
-	sample_metadata_tree_widget_->
-		setObjectName(
-			"sample_metadata_tree_widget");
-
-	sample_metadata_tree_widget_->
-		setColumnCount(2);
-
-	sample_metadata_tree_widget_->
-		setHeaderLabels(
-			QStringList()
-			<< tr("属性")
-			<< tr("值"));
-
-	sample_metadata_tree_widget_->
-		setRootIsDecorated(false);
-
-	sample_metadata_tree_widget_->
-		setAlternatingRowColors(true);
-
-	sample_metadata_tree_widget_->
-		header()->setSectionResizeMode(
-			0,
-			QHeaderView::ResizeToContents);
-
-	sample_metadata_tree_widget_->
-		header()->setSectionResizeMode(
-			1,
-			QHeaderView::Stretch);
-
-	auto* sample_initial_item =
-		new QTreeWidgetItem(
-			sample_metadata_tree_widget_);
-
-	sample_initial_item->setText(
-		0,
-		tr("状态"));
-
-	sample_initial_item->setText(
-		1,
-		tr("尚未导入样本点"));
+	configure_metadata_tree(
+		sample_metadata_tree_widget_,
+		tr("样本点元数据"),
+		tr("未导入。可在“抽样设计”中生成样本，"
+			"或使用“数据 > 导入样本点”。"));
 
 	data_import_layout->addWidget(
 		classification_title);
@@ -462,6 +934,24 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	CreateAccuracyEvaluationPage();
 	CreateBatchProcessingPage();
 
+	RefreshTaskHomePage();
+	const QStringList workflow_tab_tool_tips = {
+	tr("任务首页：查看推荐流程和当前任务提示"),
+	tr("数据导入：加载分类图、研究区和已有样本"),
+	tr("抽样设计：设置抽样方法并生成样本"),
+	tr("样本确认：填写真实类别和质量信息"),
+	tr("精度评价：计算并导出精度结果"),
+	tr("批处理：执行多个研究区的批量任务"),
+	};
+
+	for (int index = 0;
+		index < workflow_tab_tool_tips.size() &&
+		index < task_tab_widget_->count();
+		++index) {
+		task_tab_widget_->setTabToolTip(
+			index,
+			workflow_tab_tool_tips.at(index));
+	}
 	task_tab_widget_->setCurrentIndex(0);
 
 	connect(
@@ -480,9 +970,9 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		});
 
 	main_splitter_->addWidget(task_tab_widget_);
-	main_splitter_->setStretchFactor(0, 1);
-	main_splitter_->setStretchFactor(1, 3);
-	main_splitter_->setSizes({ 320, 900 });
+	main_splitter_->setStretchFactor(0, 3);
+	main_splitter_->setStretchFactor(1, 2);
+	main_splitter_->setSizes({ 760, 480 });
 }
 
 void RemoteSamplingValidator::CreateDockWidgets() {
@@ -490,7 +980,7 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	layer_dock_widget_->setObjectName("layer_dock_widget");
 	layer_dock_widget_->setAllowedAreas(
 		Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-	layer_dock_widget_->setMinimumWidth(220);
+	layer_dock_widget_->setMinimumWidth(180);
 
 	auto* layer_contents = new QWidget(layer_dock_widget_);
 	auto* layer_layout = new QVBoxLayout(layer_contents);
@@ -525,7 +1015,7 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	log_dock_widget_->setObjectName("log_dock_widget");
 	log_dock_widget_->setAllowedAreas(
 		Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
-	log_dock_widget_->setMinimumHeight(140);
+	log_dock_widget_->setMinimumHeight(120);
 
 	auto* log_contents = new QWidget(log_dock_widget_);
 	auto* log_layout = new QVBoxLayout(log_contents);
@@ -541,7 +1031,17 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	log_layout->addWidget(log_text_edit_);
 	log_dock_widget_->setWidget(log_contents);
 	addDockWidget(Qt::BottomDockWidgetArea, log_dock_widget_);
+	resizeDocks(
+		{ layer_dock_widget_ },
+		{ 200 },
+		Qt::Horizontal);
+	resizeDocks(
+		{ log_dock_widget_ },
+		{ 120 },
+		Qt::Vertical);
 
+	// 日志仍持续记录，通过“视图 > 日志窗口”随时打开。
+	log_dock_widget_->hide();
 	AppendLog(tr("[系统] 主界面初始化完成。"));
 }
 
@@ -559,6 +1059,7 @@ void RemoteSamplingValidator::CreateMenus() {
 	data_menu->addAction(add_classification_map_action_);
 	data_menu->addAction(add_study_area_action_);
 	data_menu->addAction(import_sample_points_action_);
+	data_menu->addSeparator();
 	data_menu->addAction(export_sample_points_action_);
 
 	auto* view_menu = menuBar()->addMenu(tr("视图(&V)"));
@@ -595,35 +1096,46 @@ void RemoteSamplingValidator::CreateMenus() {
 }
 
 void RemoteSamplingValidator::CreateToolBar() {
-	QToolBar* tool_bar = ui_->mainToolBar;
+	QToolBar* const tool_bar = ui_->mainToolBar;
 	tool_bar->setObjectName("main_tool_bar");
 	tool_bar->setWindowTitle(tr("主工具栏"));
-	tool_bar->setAllowedAreas(Qt::TopToolBarArea | Qt::BottomToolBarArea);
-	tool_bar->setMovable(true);
+	tool_bar->setAccessibleName(tr("主工具栏"));
+	tool_bar->setAllowedAreas(Qt::TopToolBarArea);
+	tool_bar->setMovable(false);
 	tool_bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
 
 	tool_bar->clear();
+
+	// 任务操作。
 	tool_bar->addAction(new_task_action_);
 	tool_bar->addAction(open_task_action_);
 	tool_bar->addAction(save_task_action_);
+
 	tool_bar->addSeparator();
+
+	// 数据输入操作。导出属于低频操作，只保留在数据菜单中。
 	tool_bar->addAction(add_classification_map_action_);
 	tool_bar->addAction(add_study_area_action_);
 	tool_bar->addAction(import_sample_points_action_);
-	tool_bar->addAction(export_sample_points_action_);
+
 	tool_bar->addSeparator();
+
+	// 地图浏览操作。
 	tool_bar->addAction(zoom_in_action_);
 	tool_bar->addAction(zoom_out_action_);
 	tool_bar->addAction(pan_action_);
+
 	tool_bar->addSeparator();
-	tool_bar->addAction(
-		fit_classification_action_);
-	tool_bar->addAction(
-		fit_study_area_action_);
+
+	// 地图范围操作。
+	tool_bar->addAction(fit_classification_action_);
+	tool_bar->addAction(fit_study_area_action_);
 }
 
 void RemoteSamplingValidator::InitializeStatusBar() {
 	statusBar()->setObjectName("status_bar");
+	statusBar()->setAccessibleName(tr("应用状态"));
+	statusBar()->setSizeGripEnabled(false);
 	statusBar()->showMessage(tr("就绪"));
 }
 

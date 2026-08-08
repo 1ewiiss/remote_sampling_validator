@@ -68,7 +68,8 @@ CreateAccuracyEvaluationPage() {
 		new QPushButton(
 			tr("生成精度报告"),
 			page);
-
+	generate_accuracy_report_button_->setObjectName(
+		"generate_accuracy_report_button");
 	UiTheme::SetControlRole(
 		generate_accuracy_report_button_,
 		UiTheme::ControlRole::kPrimary);
@@ -380,9 +381,10 @@ CreateAccuracyEvaluationPage() {
 		&RemoteSamplingValidator::
 		HandleExportResultPackage);
 
-	task_tab_widget_->addTab(
-		page,
-		tr("精度评价"));
+	accuracy_evaluation_page_index_ =
+		task_tab_widget_->addTab(
+			page,
+			tr("精度评价"));
 
 	RefreshAccuracyEvaluationPage();
 }
@@ -1219,8 +1221,7 @@ HandleExportAccuracyReport() {
 		.arg(display_path));
 
 	statusBar()->showMessage(
-		tr("精度报告已导出：%1")
-		.arg(display_path),
+		tr("精度报告导出成功"),
 		5000);
 }
 void RemoteSamplingValidator::
@@ -1356,8 +1357,7 @@ HandleExportResultPackage() {
 		.arg(summary.pending_samples));
 
 	statusBar()->showMessage(
-		tr("成果包已导出：%1")
-		.arg(output_directory),
+		tr("成果包导出成功"),
 		8000);
 }
 sampling::OperationResult

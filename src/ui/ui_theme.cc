@@ -29,7 +29,7 @@ namespace {
 	constexpr char kError[] = "#B42318";
 
 	constexpr char kDisabledBackground[] = "#E6EBF0";
-	constexpr char kDisabledText[] = "#6F7C88";
+	constexpr char kDisabledText[] = "#596773";
 
 	constexpr char kControlHover[] = "#E7EEF4";
 	constexpr char kControlPressed[] = "#DCE5EC";
@@ -63,6 +63,24 @@ QMainWindow::separator {
 	background-color: {{border}};
 	width: 1px;
 	height: 1px;
+}
+
+QSplitter::handle {
+	background-color: {{window}};
+}
+
+QSplitter::handle:horizontal {
+	width: 6px;
+	border-left: 1px solid {{border}};
+	border-right: 1px solid {{border}};
+}
+
+QSplitter::handle:hover {
+	background-color: {{controlHover}};
+}
+
+QSplitter::handle:pressed {
+	background-color: {{selection}};
 }
 
 QWidget {
@@ -125,6 +143,14 @@ QLabel[feedbackState="error"] {
 	border-left-width: 3px;
 	border-radius: 4px;
 	padding: 8px;
+}
+
+QLabel[textRole="caption"][feedbackState="error"] {
+	color: {{error}};
+	background-color: transparent;
+	border: none;
+	padding: 0;
+	font-weight: 600;
 }
 
 QLabel[feedbackState="stale"] {
@@ -292,6 +318,13 @@ QPlainTextEdit[feedbackState="error"] {
 	background-color: {{errorBackground}};
 }
 
+QLineEdit[feedbackState="error"]:focus,
+QComboBox[feedbackState="error"]:focus,
+QPlainTextEdit[feedbackState="error"]:focus {
+	border: 2px solid {{focus}};
+	background-color: {{errorBackground}};
+}
+
 QComboBox QAbstractItemView {
 	color: {{textPrimary}};
 	background-color: {{surface}};
@@ -351,12 +384,13 @@ QTabWidget::pane {
 }
 
 QTabBar::tab {
-	min-height: 34px;
-	padding: 0 14px;
+	min-height: 32px;
+	padding: 0 8px;
 	color: {{textSecondary}};
 	background-color: {{surfaceAlternate}};
 	border: none;
-	border-bottom: 2px solid transparent;
+	border-bottom: 3px solid transparent;
+	font-weight: 400;
 }
 
 QTabBar::tab:hover {
@@ -529,11 +563,33 @@ QToolBar::separator {
 	background-color: {{border}};
 }
 
+QToolBar QToolButton {
+	min-height: 28px;
+	padding: 0 8px;
+	background-color: transparent;
+	border-color: transparent;
+	border-radius: 3px;
+	font-weight: 500;
+}
+
+QToolBar QToolButton:hover {
+	background-color: {{controlHover}};
+	border-color: {{border}};
+}
+
+QToolBar QToolButton:pressed,
+QToolBar QToolButton:checked {
+	color: {{primary}};
+	background-color: {{selection}};
+	border-color: {{primary}};
+}
+
 QStatusBar {
 	color: {{textSecondary}};
 	background-color: {{surface}};
 	border-top: 1px solid {{border}};
 	font-size: 12px;
+	min-height: 24px;
 }
 
 QStatusBar::item {
