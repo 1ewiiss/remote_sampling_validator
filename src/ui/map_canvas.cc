@@ -131,7 +131,7 @@ MapCanvas::MapCanvas(QWidget* parent)
             UiTheme::ColorRole::kMapBackground));
     setFrameShape(QFrame::StyledPanel);
 
-    setMinimumSize(360, 280);
+    setMinimumSize(280, 220);
     setSizePolicy(
         QSizePolicy::Expanding,
         QSizePolicy::Expanding);

@@ -60,7 +60,20 @@ namespace {
 
 		return item;
 	}
+	bool ConfirmDataReplacement(
+		QWidget* parent,
+		const QString& title,
+		const QString& message) {
+		const QMessageBox::StandardButton answer =
+			QMessageBox::warning(
+				parent,
+				title,
+				message,
+				QMessageBox::Yes | QMessageBox::No,
+				QMessageBox::No);
 
+		return answer == QMessageBox::Yes;
+	}
 }  // namespace
 
 void RemoteSamplingValidator::SetMetadataTreeEmptyState(
@@ -566,6 +579,29 @@ LoadClassificationMap(
 		candidate_reader->
 		display_data();
 
+	const bool has_dependent_data =
+		!task_state_.study_area_path.isEmpty() ||
+		!task_state_.samples.isEmpty() ||
+		!task_state_.review_records.isEmpty() ||
+		task_state_.has_valid_accuracy_report ||
+		!task_state_.accuracy_report.class_list.isEmpty() ||
+		task_state_.accuracy_report.total_samples > 0 ||
+		!task_state_.report_path.isEmpty();
+
+	if (!is_restoring_state_ &&
+		has_dependent_data &&
+		!ConfirmDataReplacement(
+			this,
+			tr("替换分类图"),
+			tr("成功替换分类图后，将清除当前研究区、"
+				"%1 个样本、%2 条确认历史和已有精度报告。\n\n"
+				"该操作无法撤销。建议先保存当前任务。\n\n"
+				"是否继续？")
+			.arg(task_state_.samples.size())
+			.arg(task_state_.review_records.size()))) {
+		return false;
+	}
+
 	if (!ApplyRasterDisplayData(
 		absolute_path,
 		display_data)) {
@@ -840,6 +876,28 @@ LoadStudyArea(
 		candidate_reader->
 		display_data();
 
+	const bool has_dependent_data =
+		!task_state_.samples.isEmpty() ||
+		!task_state_.review_records.isEmpty() ||
+		task_state_.has_valid_accuracy_report ||
+		!task_state_.accuracy_report.class_list.isEmpty() ||
+		task_state_.accuracy_report.total_samples > 0 ||
+		!task_state_.report_path.isEmpty();
+
+	if (!is_restoring_state_ &&
+		has_dependent_data &&
+		!ConfirmDataReplacement(
+			this,
+			tr("替换研究区"),
+			tr("成功替换研究区后，将清除 %1 个样本、"
+				"%2 条确认历史和已有精度报告。\n\n"
+				"该操作无法撤销。建议先保存当前任务。\n\n"
+				"是否继续？")
+			.arg(task_state_.samples.size())
+			.arg(task_state_.review_records.size()))) {
+		return false;
+	}
+
 	if (!ApplyStudyAreaDisplayData(
 		absolute_path,
 		display_data)) {
@@ -1094,6 +1152,30 @@ LoadSamplePoints(
 			absolute_path,
 			tr("样本数据校验失败：%1")
 			.arg(sample_validation_error));
+		return false;
+	}
+
+	const bool has_previous_results =
+		!task_state_.samples.isEmpty() ||
+		!task_state_.review_records.isEmpty() ||
+		task_state_.has_valid_accuracy_report ||
+		!task_state_.accuracy_report.class_list.isEmpty() ||
+		task_state_.accuracy_report.total_samples > 0 ||
+		!task_state_.report_path.isEmpty();
+
+	if (!is_restoring_state_ &&
+		has_previous_results &&
+		!ConfirmDataReplacement(
+			this,
+			tr("替换样本点"),
+			tr("导入成功后，将替换当前 %1 个样本，"
+				"并清除 %2 条确认历史和已有精度报告。\n\n"
+				"已选择的新文件包含 %3 个有效样本。"
+				"该操作无法撤销。\n\n"
+				"是否继续？")
+			.arg(task_state_.samples.size())
+			.arg(task_state_.review_records.size())
+			.arg(next_samples.size()))) {
 		return false;
 	}
 

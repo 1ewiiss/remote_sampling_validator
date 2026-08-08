@@ -12,8 +12,10 @@
 #include <QtGui/QIcon>
 #include <QtGui/QIntValidator>
 #include <QtGui/QKeySequence>
-#include <QtWidgets/QStackedWidget>
-#include <QtWidgets/QStyle>
+#include <QtGui/QFontMetrics>
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+#include <QtCore/QVector>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QSignalBlocker>
@@ -37,9 +39,9 @@
 #include <QtWidgets/QTableWidget>
 #include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QFrame>
-#include <QtCore/QString>
-#include <QtCore/QStringList>
-#include <QtCore/QVector>
+#include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QSizePolicy>
 
 using remote_sampling_validator_internal::FormatLocalDateTime;
 using remote_sampling_validator_internal::FormatNumber;
@@ -1764,13 +1766,29 @@ CreateSampleConfirmationPage() {
 		QAbstractItemView::ScrollPerPixel);
 
 	sample_table_widget_->setTabKeyNavigation(false);
-	sample_table_widget_->setMinimumHeight(220);
+
+	const int sample_row_height =
+		std::max(
+			32,
+			sample_table_widget_->
+			fontMetrics().lineSpacing() + 12);
 
 	sample_table_widget_->verticalHeader()->
 		setVisible(false);
 
 	sample_table_widget_->verticalHeader()->
-		setDefaultSectionSize(32);
+		setDefaultSectionSize(
+			sample_row_height);
+
+	const int visible_sample_row_count = 4;
+
+	sample_table_widget_->setMinimumHeight(
+		sample_table_widget_->
+		horizontalHeader()->
+		sizeHint().height() +
+		sample_row_height *
+		visible_sample_row_count +
+		2);
 
 	auto* sample_header =
 		sample_table_widget_->horizontalHeader();
@@ -2125,7 +2143,15 @@ CreateSampleConfirmationPage() {
 		new QPlainTextEdit(
 			reviewer_group_box);
 
-	review_note_text_edit_->setMaximumHeight(90);
+	const int note_minimum_height =
+		review_note_text_edit_->
+		fontMetrics().lineSpacing() * 3 + 20;
+
+	review_note_text_edit_->setMinimumHeight(
+		note_minimum_height);
+	review_note_text_edit_->setSizePolicy(
+		QSizePolicy::Expanding,
+		QSizePolicy::MinimumExpanding);
 
 	review_note_text_edit_->setTabChangesFocus(true);
 
@@ -2279,8 +2305,15 @@ CreateSampleConfirmationPage() {
 	review_history_table_widget_->
 		verticalHeader()->setVisible(false);
 
+	const int history_row_height =
+		std::max(
+			32,
+			review_history_table_widget_->
+			fontMetrics().lineSpacing() + 12);
+
 	review_history_table_widget_->
-		verticalHeader()->setDefaultSectionSize(32);
+		verticalHeader()->setDefaultSectionSize(
+			history_row_height);
 
 	auto* history_header =
 		review_history_table_widget_->
@@ -2302,11 +2335,20 @@ CreateSampleConfirmationPage() {
 	review_history_table_widget_->
 		setColumnWidth(6, 150);
 
-	review_history_table_widget_->
-		setMinimumHeight(160);
+	const int history_header_height =
+		history_header->sizeHint().height();
 
 	review_history_table_widget_->
-		setMaximumHeight(220);
+		setMinimumHeight(
+			history_header_height +
+			history_row_height * 3 +
+			2);
+
+	review_history_table_widget_->
+		setMaximumHeight(
+			history_header_height +
+			history_row_height * 6 +
+			2);
 
 	review_history_table_widget_->setVisible(false);
 
@@ -2353,22 +2395,48 @@ CreateSampleConfirmationPage() {
 		save_shortcut);
 
 	previous_sample_button_->setText(
-		tr("上一条（%1）")
-		.arg(
-			previous_shortcut.toString(
-				QKeySequence::NativeText)));
-
+		tr("上一条"));
 	next_sample_button_->setText(
-		tr("下一条（%1）")
-		.arg(
-			next_shortcut.toString(
-				QKeySequence::NativeText)));
-
+		tr("下一条"));
 	save_review_button_->setText(
-		tr("保存确认（%1）")
-		.arg(
-			save_shortcut.toString(
-				QKeySequence::NativeText)));
+		tr("保存确认"));
+
+	const auto set_shortcut_help =
+		[this](
+			QPushButton* button,
+			const QString& description,
+			const QKeySequence& shortcut) {
+				if (button == nullptr) {
+					return;
+				}
+
+				const QString shortcut_text =
+					shortcut.toString(
+						QKeySequence::NativeText);
+
+				const QString help_text =
+					tr("%1\n快捷键：%2")
+					.arg(description, shortcut_text);
+
+				button->setToolTip(help_text);
+				button->setStatusTip(description);
+				button->setAccessibleDescription(
+					tr("%1，快捷键 %2")
+					.arg(description, shortcut_text));
+		};
+
+	set_shortcut_help(
+		previous_sample_button_,
+		tr("切换到上一条样本"),
+		previous_shortcut);
+	set_shortcut_help(
+		next_sample_button_,
+		tr("切换到下一条样本"),
+		next_shortcut);
+	set_shortcut_help(
+		save_review_button_,
+		tr("保存当前样本确认结果"),
+		save_shortcut);
 
 	UiTheme::SetControlRole(
 		previous_sample_button_,

@@ -89,7 +89,7 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 		&RemoteSamplingValidator::
 		HandleStudyAreaLoadRequested);
 
-	setMinimumSize(1024, 680);
+	setMinimumSize(800, 420);
 	resize(1440, 900);
 
 	CreateActions();
@@ -118,6 +118,26 @@ void RemoteSamplingValidator::closeEvent(
 	QCloseEvent* event) {
 	if (event == nullptr) {
 		return;
+	}
+
+	if (batch_thread_ != nullptr &&
+		batch_thread_->isRunning()) {
+		const QMessageBox::StandardButton answer =
+			QMessageBox::question(
+				this,
+				tr("批处理仍在运行"),
+				tr("当前批处理任务不能立即取消。\n\n"
+					"继续退出后，程序将等待当前任务安全结束，"
+					"且不会再启动后续排队任务。\n\n"
+					"是否继续退出？"),
+				QMessageBox::Yes |
+				QMessageBox::No,
+				QMessageBox::No);
+
+		if (answer != QMessageBox::Yes) {
+			event->ignore();
+			return;
+		}
 	}
 
 	if (!MaybeResolveUnsavedReview()) {

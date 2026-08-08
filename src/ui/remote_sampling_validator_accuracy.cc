@@ -32,6 +32,8 @@
 #include <QtWidgets/QTableWidget>
 #include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QGridLayout>
+#include <QtWidgets/QFrame>
+#include <QtWidgets/QScrollArea>
 
 using remote_sampling_validator_internal::AccuracyClassDisplayText;
 using remote_sampling_validator_internal::AccuracySampleSelection;
@@ -48,18 +50,32 @@ using remote_sampling_validator_internal::TaskStateToJson;
 
 void RemoteSamplingValidator::
 CreateAccuracyEvaluationPage() {
-	auto* page =
-		new QWidget(task_tab_widget_);
+	auto* scroll_area =
+		new QScrollArea(task_tab_widget_);
 
+	scroll_area->setObjectName(
+		"accuracy_evaluation_scroll_area");
+	scroll_area->setWidgetResizable(true);
+	scroll_area->setFrameShape(QFrame::NoFrame);
+	scroll_area->setFocusPolicy(Qt::NoFocus);
+	scroll_area->setHorizontalScrollBarPolicy(
+		Qt::ScrollBarAlwaysOff);
+	scroll_area->setVerticalScrollBarPolicy(
+		Qt::ScrollBarAsNeeded);
+
+	auto* page = new QWidget(scroll_area);
+
+	// 保留原有 objectName。
 	page->setObjectName(
 		"accuracy_evaluation_page");
+
+	scroll_area->setWidget(page);
 
 	auto* page_layout =
 		new QVBoxLayout(page);
 
 	page_layout->setContentsMargins(
 		12, 12, 12, 12);
-
 	page_layout->setSpacing(8);
 
 	auto* top_layout = new QHBoxLayout();
@@ -222,7 +238,7 @@ CreateAccuracyEvaluationPage() {
 	confusion_matrix_table_widget_->setWordWrap(false);
 	confusion_matrix_table_widget_->setTextElideMode(
 		Qt::ElideRight);
-	confusion_matrix_table_widget_->setTabKeyNavigation(true);
+	confusion_matrix_table_widget_->setTabKeyNavigation(false);
 	confusion_matrix_table_widget_->setCornerButtonEnabled(false);
 	confusion_matrix_table_widget_->setMinimumHeight(180);
 
@@ -304,7 +320,7 @@ CreateAccuracyEvaluationPage() {
 	class_accuracy_table_widget_->setWordWrap(false);
 	class_accuracy_table_widget_->setTextElideMode(
 		Qt::ElideRight);
-	class_accuracy_table_widget_->setTabKeyNavigation(true);
+	class_accuracy_table_widget_->setTabKeyNavigation(false);
 	class_accuracy_table_widget_->setMinimumHeight(150);
 
 	class_accuracy_table_widget_->setHorizontalScrollMode(
@@ -477,7 +493,7 @@ CreateAccuracyEvaluationPage() {
 
 	accuracy_evaluation_page_index_ =
 		task_tab_widget_->addTab(
-			page,
+			scroll_area,
 			tr("精度评价"));
 
 	RefreshAccuracyEvaluationPage();
@@ -1091,6 +1107,8 @@ HandleGenerateAccuracyReport() {
 
 		generate_accuracy_report_button_->setText(
 			tr("重试生成"));
+		generate_accuracy_report_button_->setFocus(
+			Qt::OtherFocusReason);
 		};
 	if (task_state_.samples.isEmpty()) {
 		const QString reason =

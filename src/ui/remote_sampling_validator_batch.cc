@@ -41,6 +41,9 @@
 #include <QtWidgets/QStyleOption>
 #include <QtWidgets/QTableWidget>
 #include <QtWidgets/QVBoxLayout>
+#include <QtWidgets/QFrame>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QWidget>
 
 using remote_sampling_validator_internal::BatchWorkerTask;
 using remote_sampling_validator_internal::FormatLocalDateTime;
@@ -168,11 +171,25 @@ namespace {
 
 void RemoteSamplingValidator::
 CreateBatchProcessingPage() {
-	auto* page =
-		new QWidget(task_tab_widget_);
+	auto* scroll_area =
+		new QScrollArea(task_tab_widget_);
+
+	scroll_area->setObjectName(
+		"batch_processing_scroll_area");
+	scroll_area->setWidgetResizable(true);
+	scroll_area->setFrameShape(QFrame::NoFrame);
+	scroll_area->setFocusPolicy(Qt::NoFocus);
+	scroll_area->setHorizontalScrollBarPolicy(
+		Qt::ScrollBarAlwaysOff);
+	scroll_area->setVerticalScrollBarPolicy(
+		Qt::ScrollBarAsNeeded);
+
+	auto* page = new QWidget(scroll_area);
 
 	page->setObjectName(
 		"batch_processing_page");
+
+	scroll_area->setWidget(page);
 
 	auto* page_layout =
 		new QVBoxLayout(page);
@@ -643,7 +660,7 @@ CreateBatchProcessingPage() {
 		start_batch_tasks_button_);
 
 	task_tab_widget_->addTab(
-		page,
+		scroll_area,
 		tr("批处理"));
 
 	UpdateBatchButtons();

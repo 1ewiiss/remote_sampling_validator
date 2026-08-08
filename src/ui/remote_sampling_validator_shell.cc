@@ -598,7 +598,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 
 	task_tab_widget_ = new QTabWidget();
 	task_tab_widget_->setObjectName("task_tab_widget");
-	task_tab_widget_->setMinimumWidth(400);
+	task_tab_widget_->setMinimumWidth(340);
 	task_tab_widget_->setDocumentMode(true);
 	task_tab_widget_->setTabPosition(QTabWidget::North);
 	task_tab_widget_->setAccessibleName(tr("任务工作流"));
@@ -846,6 +846,14 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		0,
 		Qt::AlignRight);
 
+	QWidget::setTabOrder(
+		workflow_tree_widget,
+		task_home_status_tree_widget_);
+
+	QWidget::setTabOrder(
+		task_home_status_tree_widget_,
+		task_home_primary_button_);
+
 	task_tab_widget_->addTab(
 		task_home_page,
 		tr("任务首页"));
@@ -979,6 +987,14 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		sample_metadata_tree_widget_,
 		1);
 
+	QWidget::setTabOrder(
+		classification_metadata_tree_widget_,
+		study_area_metadata_tree_widget_);
+
+	QWidget::setTabOrder(
+		study_area_metadata_tree_widget_,
+		sample_metadata_tree_widget_);
+
 	data_import_page_index_ =
 		task_tab_widget_->addTab(
 			data_import_page,
@@ -989,23 +1005,77 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	CreateBatchProcessingPage();
 
 	RefreshTaskHomePage();
+
 	const QStringList workflow_tab_tool_tips = {
-	tr("任务首页：查看推荐流程和当前任务提示"),
-	tr("数据导入：加载分类图、研究区和已有样本"),
-	tr("抽样设计：设置抽样方法并生成样本"),
-	tr("样本确认：填写真实类别和质量信息"),
-	tr("精度评价：计算并导出精度结果"),
-	tr("批处理：执行多个研究区的批量任务"),
+		tr("任务首页：查看推荐流程和当前任务提示"),
+		tr("数据导入：加载分类图、研究区和已有样本"),
+		tr("抽样设计：设置抽样方法并生成样本"),
+		tr("样本确认：填写真实类别和质量信息"),
+		tr("精度评价：计算并导出精度结果"),
+		tr("批处理：执行多个研究区的批量任务"),
 	};
 
 	for (int index = 0;
 		index < workflow_tab_tool_tips.size() &&
 		index < task_tab_widget_->count();
 		++index) {
+		const QKeySequence switch_tab_shortcut(
+			QStringLiteral("Ctrl+%1")
+			.arg(index + 1));
+
+		auto* switch_tab_action =
+			new QAction(this);
+
+		switch_tab_action->setObjectName(
+			QStringLiteral(
+				"action_switch_to_workflow_tab_%1")
+			.arg(index + 1));
+
+		switch_tab_action->setText(
+			tr("切换到“%1”")
+			.arg(
+				task_tab_widget_->tabText(index)));
+
+		switch_tab_action->setShortcut(
+			switch_tab_shortcut);
+
+		switch_tab_action->setShortcutContext(
+			Qt::WindowShortcut);
+
+		const QString shortcut_text =
+			switch_tab_shortcut.toString(
+				QKeySequence::NativeText);
+
+		switch_tab_action->setStatusTip(
+			tr("切换到“%1”")
+			.arg(
+				task_tab_widget_->tabText(index)));
+
+		switch_tab_action->setToolTip(
+			tr("切换到“%1”\n快捷键：%2")
+			.arg(
+				task_tab_widget_->tabText(index),
+				shortcut_text));
+
+		addAction(switch_tab_action);
+
+		connect(
+			switch_tab_action,
+			&QAction::triggered,
+			this,
+			[this, index]() {
+				task_tab_widget_->setCurrentIndex(
+					index);
+			});
+
 		task_tab_widget_->setTabToolTip(
 			index,
-			workflow_tab_tool_tips.at(index));
+			tr("%1\n快捷键：%2")
+			.arg(
+				workflow_tab_tool_tips.at(index),
+				shortcut_text));
 	}
+
 	task_tab_widget_->setCurrentIndex(0);
 
 	connect(
@@ -1034,7 +1104,7 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	layer_dock_widget_->setObjectName("layer_dock_widget");
 	layer_dock_widget_->setAllowedAreas(
 		Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-	layer_dock_widget_->setMinimumWidth(180);
+	layer_dock_widget_->setMinimumWidth(160);
 
 	auto* layer_contents = new QWidget(layer_dock_widget_);
 	auto* layer_layout = new QVBoxLayout(layer_contents);
@@ -1107,7 +1177,7 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	log_dock_widget_->setObjectName("log_dock_widget");
 	log_dock_widget_->setAllowedAreas(
 		Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
-	log_dock_widget_->setMinimumHeight(120);
+	log_dock_widget_->setMinimumHeight(96);
 
 	auto* log_contents = new QWidget(log_dock_widget_);
 	auto* log_layout = new QVBoxLayout(log_contents);
