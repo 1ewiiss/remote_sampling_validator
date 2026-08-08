@@ -7,8 +7,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
+#include <QtCore/QList>
+#include <QtCore/QStringList>
+#include <QtCore/QVector>
+#include <QtCore/QtGlobal>
+#include <QtGui/QFont>
+#include <QtGui/QFontDatabase>
+#include <QtWidgets/QSplitter>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
@@ -52,83 +62,104 @@ CreateAccuracyEvaluationPage() {
 
 	page_layout->setSpacing(8);
 
-	auto* top_layout =
-		new QHBoxLayout();
+	auto* top_layout = new QHBoxLayout();
+	top_layout->setContentsMargins(0, 0, 0, 0);
+	top_layout->setSpacing(8);
 
 	auto* title_label =
-		new QLabel(
-			tr("精度评价报告"),
-			page);
+		new QLabel(tr("精度评价报告"), page);
 
 	UiTheme::SetTextRole(
 		title_label,
 		UiTheme::TextRole::kPageTitle);
 
-	generate_accuracy_report_button_ =
-		new QPushButton(
-			tr("生成精度报告"),
-			page);
-	generate_accuracy_report_button_->setObjectName(
-		"generate_accuracy_report_button");
-	UiTheme::SetControlRole(
-		generate_accuracy_report_button_,
-		UiTheme::ControlRole::kPrimary);
-
 	top_layout->addWidget(title_label);
 	top_layout->addStretch();
-	top_layout->addWidget(
-		generate_accuracy_report_button_);
-	
 
 	page_layout->addLayout(top_layout);
 
+	auto* report_status_layout = new QHBoxLayout();
+	report_status_layout->setContentsMargins(0, 0, 0, 0);
+	report_status_layout->setSpacing(8);
+
 	accuracy_empty_state_label_ =
 		new QLabel(
-			tr("暂无有效精度报告。"
-				"请先完成样本确认并生成报告。"),
+			tr("尚无报告｜完成样本确认后生成精度报告。"),
 			page);
 
-	accuracy_empty_state_label_->
-		setObjectName(
-			"accuracy_empty_state_label");
-
-	accuracy_empty_state_label_->
-		setAlignment(Qt::AlignCenter);
-
-	accuracy_empty_state_label_->
-		setWordWrap(true);
+	accuracy_empty_state_label_->setObjectName(
+		"accuracy_empty_state_label");
+	accuracy_empty_state_label_->setAlignment(
+		Qt::AlignLeft | Qt::AlignVCenter);
+	accuracy_empty_state_label_->setWordWrap(true);
+	accuracy_empty_state_label_->setMinimumHeight(42);
+	accuracy_empty_state_label_->setAccessibleName(
+		tr("精度报告状态"));
 
 	UiTheme::SetTextRole(
 		accuracy_empty_state_label_,
 		UiTheme::TextRole::kSecondary);
-
 	UiTheme::SetSurfaceRole(
 		accuracy_empty_state_label_,
 		UiTheme::SurfaceRole::kAlternate);
 
-	page_layout->addWidget(
-		accuracy_empty_state_label_);
+	generate_accuracy_report_button_ =
+		new QPushButton(
+			tr("生成精度报告"),
+			page);
+
+	generate_accuracy_report_button_->setObjectName(
+		"generate_accuracy_report_button");
+	generate_accuracy_report_button_->setToolTip(
+		tr("根据当前已确认样本生成最新精度评价报告。"));
+
+	UiTheme::SetControlRole(
+		generate_accuracy_report_button_,
+		UiTheme::ControlRole::kPrimary);
+
+	report_status_layout->addWidget(
+		accuracy_empty_state_label_,
+		1);
+	report_status_layout->addWidget(
+		generate_accuracy_report_button_,
+		0,
+		Qt::AlignVCenter);
+
+	page_layout->addLayout(report_status_layout);
 
 	auto* summary_group_box =
 		new QGroupBox(
-			tr("总体摘要"),
+			tr("核心摘要"),
 			page);
 
+	summary_group_box->setObjectName(
+		"accuracy_summary_group_box");
+
 	auto* summary_layout =
-		new QVBoxLayout(
-			summary_group_box);
+		new QVBoxLayout(summary_group_box);
+
+	summary_layout->setContentsMargins(
+		12, 8, 12, 8);
+	summary_layout->setSpacing(4);
 
 	accuracy_summary_label_ =
 		new QLabel(
-			tr("总体精度：—　Kappa：—"),
+			tr("总体精度  —　　Kappa  —　　"
+				"有效样本  — / —"),
 			summary_group_box);
 
-	accuracy_summary_label_->
-		setObjectName(
-			"accuracy_summary_label");
+	accuracy_summary_label_->setObjectName(
+		"accuracy_summary_label");
+	accuracy_summary_label_->setWordWrap(true);
+	accuracy_summary_label_->setTextInteractionFlags(
+		Qt::TextSelectableByMouse);
+	accuracy_summary_label_->setAccessibleName(
+		tr("精度报告核心指标"));
 
-	accuracy_summary_label_->
-		setWordWrap(true);
+	QFont summary_font(QStringLiteral("Segoe UI"));
+	summary_font.setPixelSize(15);
+	summary_font.setWeight(QFont::DemiBold);
+	accuracy_summary_label_->setFont(summary_font);
 
 	summary_layout->addWidget(
 		accuracy_summary_label_);
@@ -136,137 +167,181 @@ CreateAccuracyEvaluationPage() {
 	page_layout->addWidget(
 		summary_group_box);
 
+	auto* report_tables_splitter =
+		new QSplitter(Qt::Vertical, page);
+
+	report_tables_splitter->setObjectName(
+		"accuracy_report_tables_splitter");
+	report_tables_splitter->setChildrenCollapsible(false);
+
+	auto* matrix_section =
+		new QWidget(report_tables_splitter);
+
+	auto* matrix_layout =
+		new QVBoxLayout(matrix_section);
+
+	matrix_layout->setContentsMargins(0, 0, 0, 0);
+	matrix_layout->setSpacing(6);
+
 	auto* matrix_title_label =
 		new QLabel(
-			tr("混淆矩阵"
-				"（行为真实类别，列为分类类别）"),
-			page);
+			tr("混淆矩阵"),
+			matrix_section);
 
 	UiTheme::SetTextRole(
 		matrix_title_label,
 		UiTheme::TextRole::kSectionTitle);
 
-	page_layout->addWidget(
-		matrix_title_label);
+	auto* matrix_description_label =
+		new QLabel(
+			tr("行：真实类别　｜　列：分类类别"),
+			matrix_section);
+
+	UiTheme::SetTextRole(
+		matrix_description_label,
+		UiTheme::TextRole::kCaption);
 
 	confusion_matrix_table_widget_ =
-		new QTableWidget(page);
+		new QTableWidget(matrix_section);
 
-	confusion_matrix_table_widget_->
-		setObjectName(
-			"confusion_matrix_table_widget");
+	confusion_matrix_table_widget_->setObjectName(
+		"confusion_matrix_table_widget");
+	confusion_matrix_table_widget_->setAccessibleName(
+		tr("混淆矩阵"));
+	confusion_matrix_table_widget_->setAccessibleDescription(
+		tr("行表示真实类别，列表示分类结果类别，"
+			"单元格表示对应样本数。"));
 
-	confusion_matrix_table_widget_->
-		setEditTriggers(
-			QAbstractItemView::NoEditTriggers);
+	confusion_matrix_table_widget_->setEditTriggers(
+		QAbstractItemView::NoEditTriggers);
+	confusion_matrix_table_widget_->setSelectionBehavior(
+		QAbstractItemView::SelectItems);
+	confusion_matrix_table_widget_->setSelectionMode(
+		QAbstractItemView::SingleSelection);
+	confusion_matrix_table_widget_->setAlternatingRowColors(true);
+	confusion_matrix_table_widget_->setWordWrap(false);
+	confusion_matrix_table_widget_->setTextElideMode(
+		Qt::ElideRight);
+	confusion_matrix_table_widget_->setTabKeyNavigation(true);
+	confusion_matrix_table_widget_->setCornerButtonEnabled(false);
+	confusion_matrix_table_widget_->setMinimumHeight(180);
 
-	confusion_matrix_table_widget_->
-		setSelectionMode(
-			QAbstractItemView::SingleSelection);
+	confusion_matrix_table_widget_->setHorizontalScrollMode(
+		QAbstractItemView::ScrollPerPixel);
+	confusion_matrix_table_widget_->setVerticalScrollMode(
+		QAbstractItemView::ScrollPerPixel);
 
-	confusion_matrix_table_widget_->
-		setAlternatingRowColors(true);
-	confusion_matrix_table_widget_->
-		setWordWrap(false);
+	QHeaderView* const matrix_horizontal_header =
+		confusion_matrix_table_widget_->horizontalHeader();
 
-	confusion_matrix_table_widget_->
-		setTextElideMode(Qt::ElideNone);
+	matrix_horizontal_header->setStretchLastSection(false);
+	matrix_horizontal_header->setMinimumSectionSize(70);
+	matrix_horizontal_header->setMaximumSectionSize(180);
+	matrix_horizontal_header->setSectionResizeMode(
+		QHeaderView::Interactive);
+	matrix_horizontal_header->setDefaultAlignment(
+		Qt::AlignCenter);
 
-	confusion_matrix_table_widget_->
-		setHorizontalScrollMode(
-			QAbstractItemView::ScrollPerPixel);
+	QHeaderView* const matrix_vertical_header =
+		confusion_matrix_table_widget_->verticalHeader();
 
-	confusion_matrix_table_widget_->
-		setVerticalScrollMode(
-			QAbstractItemView::ScrollPerPixel);
+	matrix_vertical_header->setMinimumSectionSize(28);
+	matrix_vertical_header->setMaximumSectionSize(220);
+	matrix_vertical_header->setSectionResizeMode(
+		QHeaderView::Interactive);
+	matrix_vertical_header->setDefaultAlignment(
+		Qt::AlignLeft | Qt::AlignVCenter);
 
-	confusion_matrix_table_widget_->
-		horizontalHeader()->setStretchLastSection(false);
-
-	confusion_matrix_table_widget_->
-		horizontalHeader()->setMinimumSectionSize(70);
-
-	confusion_matrix_table_widget_->
-		verticalHeader()->setMinimumSectionSize(28);
-
-	page_layout->addWidget(
+	matrix_layout->addWidget(matrix_title_label);
+	matrix_layout->addWidget(matrix_description_label);
+	matrix_layout->addWidget(
 		confusion_matrix_table_widget_,
-		2);
+		1);
+
+	auto* class_metrics_section =
+		new QWidget(report_tables_splitter);
+
+	auto* class_metrics_layout =
+		new QVBoxLayout(class_metrics_section);
+
+	class_metrics_layout->setContentsMargins(0, 0, 0, 0);
+	class_metrics_layout->setSpacing(6);
 
 	auto* class_metrics_title_label =
 		new QLabel(
 			tr("每类指标"),
-			page);
+			class_metrics_section);
 
 	UiTheme::SetTextRole(
 		class_metrics_title_label,
 		UiTheme::TextRole::kSectionTitle);
 
-	page_layout->addWidget(
-		class_metrics_title_label);
-
 	class_accuracy_table_widget_ =
-		new QTableWidget(page);
+		new QTableWidget(class_metrics_section);
 
-	class_accuracy_table_widget_->
-		setObjectName(
-			"class_accuracy_table_widget");
+	class_accuracy_table_widget_->setObjectName(
+		"class_accuracy_table_widget");
+	class_accuracy_table_widget_->setAccessibleName(
+		tr("每类精度指标"));
 
-	class_accuracy_table_widget_->
-		setColumnCount(5);
+	class_accuracy_table_widget_->setColumnCount(5);
+	class_accuracy_table_widget_->setHorizontalHeaderLabels(
+		QStringList()
+		<< tr("类别")
+		<< tr("用户精度")
+		<< tr("生产者精度")
+		<< tr("样本数")
+		<< tr("错误数"));
 
-	class_accuracy_table_widget_->
-		setHorizontalHeaderLabels(
-			QStringList()
-			<< tr("类别")
-			<< tr("用户精度")
-			<< tr("生产者精度")
-			<< tr("样本数")
-			<< tr("错误数"));
+	class_accuracy_table_widget_->setEditTriggers(
+		QAbstractItemView::NoEditTriggers);
+	class_accuracy_table_widget_->setSelectionBehavior(
+		QAbstractItemView::SelectRows);
+	class_accuracy_table_widget_->setSelectionMode(
+		QAbstractItemView::SingleSelection);
+	class_accuracy_table_widget_->setAlternatingRowColors(true);
+	class_accuracy_table_widget_->setSortingEnabled(true);
+	class_accuracy_table_widget_->setWordWrap(false);
+	class_accuracy_table_widget_->setTextElideMode(
+		Qt::ElideRight);
+	class_accuracy_table_widget_->setTabKeyNavigation(true);
+	class_accuracy_table_widget_->setMinimumHeight(150);
 
-	class_accuracy_table_widget_->
-		setEditTriggers(
-			QAbstractItemView::NoEditTriggers);
+	class_accuracy_table_widget_->setHorizontalScrollMode(
+		QAbstractItemView::ScrollPerPixel);
+	class_accuracy_table_widget_->setVerticalScrollMode(
+		QAbstractItemView::ScrollPerPixel);
+	class_accuracy_table_widget_->verticalHeader()->setVisible(
+		false);
 
-	class_accuracy_table_widget_->
-		setSelectionBehavior(
-			QAbstractItemView::SelectRows);
+	QHeaderView* const metrics_header =
+		class_accuracy_table_widget_->horizontalHeader();
 
-	class_accuracy_table_widget_->
-		setAlternatingRowColors(true);
+	metrics_header->setStretchLastSection(false);
+	metrics_header->setMinimumSectionSize(80);
+	metrics_header->setSectionResizeMode(
+		0,
+		QHeaderView::Stretch);
 
-	class_accuracy_table_widget_->
-		setSortingEnabled(true);
-
-	class_accuracy_table_widget_->
-		setWordWrap(false);
-
-	class_accuracy_table_widget_->
-		setTextElideMode(Qt::ElideNone);
-
-	class_accuracy_table_widget_->
-		setHorizontalScrollMode(
-			QAbstractItemView::ScrollPerPixel);
-
-	class_accuracy_table_widget_->
-		setVerticalScrollMode(
-			QAbstractItemView::ScrollPerPixel);
-
-	class_accuracy_table_widget_->
-		verticalHeader()->setVisible(false);
-
-	class_accuracy_table_widget_->
-		horizontalHeader()->setStretchLastSection(false);
-
-	class_accuracy_table_widget_->
-		horizontalHeader()->setMinimumSectionSize(80);
-
-	class_accuracy_table_widget_->
-		horizontalHeader()->setSectionResizeMode(
+	for (int column = 1; column < 5; ++column) {
+		metrics_header->setSectionResizeMode(
+			column,
 			QHeaderView::ResizeToContents);
+	}
+
+	class_metrics_layout->addWidget(
+		class_metrics_title_label);
+	class_metrics_layout->addWidget(
+		class_accuracy_table_widget_,
+		1);
+
+	report_tables_splitter->addWidget(matrix_section);
+	report_tables_splitter->addWidget(class_metrics_section);
+	report_tables_splitter->setStretchFactor(0, 2);
+	report_tables_splitter->setStretchFactor(1, 1);
 
 	page_layout->addWidget(
-		class_accuracy_table_widget_,
+		report_tables_splitter,
 		1);
 	auto* result_exports_group_box =
 		new QGroupBox(
@@ -292,7 +367,7 @@ CreateAccuracyEvaluationPage() {
 
 	export_accuracy_report_button_ =
 		new QPushButton(
-			tr("导出精度评价 CSV"),
+			tr("导出报告 CSV"),
 			result_exports_group_box);
 
 	export_result_package_button_ =
@@ -326,7 +401,7 @@ CreateAccuracyEvaluationPage() {
 
 	UiTheme::SetControlRole(
 		export_result_package_button_,
-		UiTheme::ControlRole::kPrimary);
+		UiTheme::ControlRole::kSecondary);
 
 	result_exports_layout->addWidget(
 		export_samples_result_button_, 0, 0);
@@ -345,6 +420,25 @@ CreateAccuracyEvaluationPage() {
 
 	page_layout->addWidget(
 		result_exports_group_box);
+
+	QWidget::setTabOrder(
+		generate_accuracy_report_button_,
+		confusion_matrix_table_widget_);
+	QWidget::setTabOrder(
+		confusion_matrix_table_widget_,
+		class_accuracy_table_widget_);
+	QWidget::setTabOrder(
+		class_accuracy_table_widget_,
+		export_samples_result_button_);
+	QWidget::setTabOrder(
+		export_samples_result_button_,
+		export_interpretation_results_button_);
+	QWidget::setTabOrder(
+		export_interpretation_results_button_,
+		export_accuracy_report_button_);
+	QWidget::setTabOrder(
+		export_accuracy_report_button_,
+		export_result_package_button_);
 
 	connect(
 		generate_accuracy_report_button_,
@@ -409,23 +503,24 @@ RefreshAccuracyEvaluationPage() {
 		HasAccuracyReportData(
 			task_state_.accuracy_report);
 
+	const bool has_valid_report =
+		has_report_data &&
+		task_state_.has_valid_accuracy_report;
+
 	const sampling::ResultExportAvailability availability =
 		sampling::ResultPackageExporter::Availability(
 			task_state_.samples,
-			has_report_data &&
-			task_state_.has_valid_accuracy_report);
+			has_valid_report);
 
 	export_samples_result_button_->setEnabled(
 		availability.can_export_samples);
-
 	export_interpretation_results_button_->setEnabled(
 		availability.can_export_interpretations);
-
 	export_accuracy_report_button_->setEnabled(
 		availability.can_export_accuracy);
-
 	export_result_package_button_->setEnabled(
 		availability.can_export_package);
+
 	export_samples_result_button_->setToolTip(
 		availability.can_export_samples
 		? tr("导出当前任务的全部抽样点。")
@@ -433,13 +528,15 @@ RefreshAccuracyEvaluationPage() {
 
 	export_interpretation_results_button_->setToolTip(
 		availability.can_export_interpretations
-		? tr("仅导出已完成解译的样本，自动排除 Pending 样本。")
+		? tr("仅导出已完成解译的样本，"
+			"自动排除 Pending 样本。")
 		: tr("当前没有已完成解译的样本。"));
 
 	export_accuracy_report_button_->setToolTip(
 		availability.can_export_accuracy
 		? tr("导出当前有效的精度评价报告。")
-		: tr("当前没有有效的精度报告，请先生成或重新生成报告。"));
+		: tr("当前没有有效的精度报告，"
+			"请先生成或重新生成报告。"));
 
 	QString package_tooltip;
 
@@ -449,27 +546,43 @@ RefreshAccuracyEvaluationPage() {
 	}
 	else if (!availability.can_export_interpretations) {
 		package_tooltip =
-			tr("当前没有已完成解译的样本，无法导出成果包。");
+			tr("当前没有已完成解译的样本，"
+				"无法导出成果包。");
 	}
 	else if (!availability.can_export_accuracy) {
 		package_tooltip =
-			tr("导出时将先生成最新精度报告，再创建四文件成果包。");
+			tr("导出时将先生成最新精度报告，"
+				"再创建四文件成果包。");
 	}
 	else {
 		package_tooltip =
-			tr("导出抽样点、解译结果、精度报告和工程文件。");
+			tr("导出抽样点、解译结果、"
+				"精度报告和工程文件。");
 	}
 
 	export_result_package_button_->setToolTip(
 		package_tooltip);
+
+	confusion_matrix_table_widget_->setEnabled(
+		has_report_data);
+	class_accuracy_table_widget_->setEnabled(
+		has_report_data);
+
 	if (!has_report_data) {
 		accuracy_empty_state_label_->setVisible(true);
+		accuracy_empty_state_label_->setText(
+			tr("尚无报告｜完成样本确认后生成精度报告。"));
+
 		UiTheme::SetFeedbackState(
 			accuracy_empty_state_label_,
 			UiTheme::FeedbackState::kNone);
 
+		generate_accuracy_report_button_->setText(
+			tr("生成精度报告"));
+
 		accuracy_summary_label_->setText(
-			tr("总体精度：—　Kappa：—"));
+			tr("总体精度  —　　Kappa  —　　"
+				"有效样本  — / —"));
 
 		confusion_matrix_table_widget_->clear();
 		confusion_matrix_table_widget_->setRowCount(0);
@@ -480,22 +593,36 @@ RefreshAccuracyEvaluationPage() {
 		return;
 	}
 
+	generate_accuracy_report_button_->setText(
+		tr("重新生成报告"));
+
 	if (!task_state_.has_valid_accuracy_report) {
-		accuracy_empty_state_label_->setVisible(true);
 		accuracy_empty_state_label_->setText(
-			tr("当前显示的是旧报告，"
-				"样本已经发生变化，请重新生成。"));
+			tr("已过期｜样本已经发生变化。"
+				"下方旧报告仅供参考，不能导出；"
+				"请重新生成报告。"));
+
 		UiTheme::SetFeedbackState(
 			accuracy_empty_state_label_,
 			UiTheme::FeedbackState::kStale);
 	}
 	else {
+		const QString generate_time =
+			FormatLocalDateTime(
+				task_state_.accuracy_report.generate_time,
+				tr("未知时间"));
+
+		accuracy_empty_state_label_->setText(
+			tr("报告有效｜结果与当前样本一致；"
+				"生成时间：%1")
+			.arg(generate_time));
+
 		UiTheme::SetFeedbackState(
 			accuracy_empty_state_label_,
-			UiTheme::FeedbackState::kNone);
-
-		accuracy_empty_state_label_->setVisible(false);
+			UiTheme::FeedbackState::kSuccess);
 	}
+
+	accuracy_empty_state_label_->setVisible(true);
 
 	DisplayAccuracyReport(
 		task_state_.accuracy_report);
@@ -513,6 +640,27 @@ DisplayAccuracyReport(
 		return;
 	}
 
+	const auto show_invalid_report =
+		[this](const QString& reason) {
+		ClearAccuracyReport(QString());
+
+		if (accuracy_empty_state_label_ != nullptr) {
+			accuracy_empty_state_label_->setText(
+				tr("报告不可用｜%1")
+				.arg(reason));
+			accuracy_empty_state_label_->setVisible(true);
+
+			UiTheme::SetFeedbackState(
+				accuracy_empty_state_label_,
+				UiTheme::FeedbackState::kError);
+		}
+
+		if (generate_accuracy_report_button_ != nullptr) {
+			generate_accuracy_report_button_->setText(
+				tr("重试生成"));
+		}
+		};
+
 	const int class_count =
 		report.class_list.size();
 
@@ -520,7 +668,7 @@ DisplayAccuracyReport(
 	if (class_count <= 0 ||
 		report.confusion_matrix.size() !=
 		class_count) {
-		ClearAccuracyReport(
+		show_invalid_report(
 			tr("报告结构无效：类别列表或"
 				"混淆矩阵为空。"));
 		return;
@@ -530,7 +678,7 @@ DisplayAccuracyReport(
 		report.confusion_matrix) {
 		if (matrix_row.size() !=
 			class_count) {
-			ClearAccuracyReport(
+			show_invalid_report(
 				tr("报告结构无效："
 					"混淆矩阵不是方阵。"));
 			return;
@@ -542,18 +690,24 @@ DisplayAccuracyReport(
 			report.generate_time,
 			tr("未知"));
 
+	QFont numeric_font =
+		QFontDatabase::systemFont(
+			QFontDatabase::FixedFont);
+
+	numeric_font.setPixelSize(13);
+
 	// 直接显示 B 返回的总体精度和 Kappa，
 	// 不乘 100，不重新计算。
 	accuracy_summary_label_->setText(
-		tr("总体精度：%1　Kappa：%2\n"
-			"总样本数：%3　精度有效样本：%4　"
-			"生成时间：%5")
+		tr("总体精度  %1　　Kappa  %2　　"
+			"有效样本  %3 / %4\n"
+			"生成时间  %5")
 		.arg(FormatAccuracyMetric(
 			report.overall_accuracy))
 		.arg(FormatAccuracyMetric(
 			report.kappa))
-		.arg(report.total_samples)
 		.arg(report.confirmed_samples)
+		.arg(report.total_samples)
 		.arg(generate_time));
 
 	// clear() 后重新设置完整尺寸和表头，
@@ -637,6 +791,13 @@ DisplayAccuracyReport(
 				new QTableWidgetItem(
 					QString::number(value));
 
+			QFont item_font = numeric_font;
+
+			if (row == column) {
+				item_font.setBold(true);
+			}
+
+			item->setFont(item_font);
 			item->setTextAlignment(
 				Qt::AlignCenter);
 
@@ -663,11 +824,11 @@ DisplayAccuracyReport(
 	}
 
 	confusion_matrix_table_widget_->
-		horizontalHeader()->
-		setSectionResizeMode(
+		horizontalHeader()->resizeSections(
 			QHeaderView::ResizeToContents);
+
 	confusion_matrix_table_widget_->
-		verticalHeader()->setSectionResizeMode(
+		verticalHeader()->resizeSections(
 			QHeaderView::ResizeToContents);
 
 	const bool sorting_enabled =
@@ -762,17 +923,20 @@ DisplayAccuracyReport(
 				QString::number(error_count),
 				static_cast<double>(error_count));
 
-		const QList<QTableWidgetItem*> items = {
-			class_item,
+		class_item->setTextAlignment(
+			Qt::AlignLeft | Qt::AlignVCenter);
+
+		const QList<QTableWidgetItem*> numeric_items = {
 			user_accuracy_item,
 			producer_accuracy_item,
 			sample_count_item,
 			error_count_item,
 		};
 
-		for (QTableWidgetItem* item : items) {
+		for (QTableWidgetItem* item : numeric_items) {
+			item->setFont(numeric_font);
 			item->setTextAlignment(
-				Qt::AlignCenter);
+				Qt::AlignRight | Qt::AlignVCenter);
 		}
 
 		class_item->setToolTip(
@@ -832,28 +996,40 @@ InvalidateAccuracyReport(
 		HasAccuracyReportData(
 			task_state_.accuracy_report);
 
-	// 保留旧报告对象，但不再允许它被视为当前有效报告。
 	task_state_.has_valid_accuracy_report =
 		false;
 
 	RefreshAccuracyEvaluationPage();
 
+	// 没有旧报告时保持“尚无报告”状态，
+	// 不能显示成“已过期”。
+	if (!had_report) {
+		return;
+	}
+
 	if (accuracy_empty_state_label_ != nullptr &&
 		!reason.trimmed().isEmpty()) {
 		accuracy_empty_state_label_->setText(
-			tr("旧报告已失效：%1")
-			.arg(reason));
-	}
-
-	if (had_report) {
-		AppendLog(
-			tr("[精度评价][旧报告] %1")
+			tr("已过期｜%1 请重新生成报告。")
 			.arg(reason));
 
-		statusBar()->showMessage(
-			tr("旧精度报告已失效，请重新生成"),
-			5000);
+		UiTheme::SetFeedbackState(
+			accuracy_empty_state_label_,
+			UiTheme::FeedbackState::kStale);
 	}
+
+	if (generate_accuracy_report_button_ != nullptr) {
+		generate_accuracy_report_button_->setText(
+			tr("重新生成报告"));
+	}
+
+	AppendLog(
+		tr("[精度评价][旧报告] %1")
+		.arg(reason));
+
+	statusBar()->showMessage(
+		tr("旧精度报告已失效，请重新生成"),
+		5000);
 }
 
 void RemoteSamplingValidator::
@@ -871,13 +1047,51 @@ ClearAccuracyReport(
 
 	if (accuracy_empty_state_label_ != nullptr &&
 		!reason.trimmed().isEmpty()) {
-		accuracy_empty_state_label_->setText(
-			reason);
+		accuracy_empty_state_label_->setText(reason);
+		accuracy_empty_state_label_->setVisible(true);
+
+		UiTheme::SetFeedbackState(
+			accuracy_empty_state_label_,
+			UiTheme::FeedbackState::kNone);
+	}
+
+	if (generate_accuracy_report_button_ != nullptr) {
+		generate_accuracy_report_button_->setText(
+			tr("生成精度报告"));
 	}
 }
 
 void RemoteSamplingValidator::
 HandleGenerateAccuracyReport() {
+	const auto set_generation_failure_state =
+		[this](const QString& reason) {
+		if (accuracy_empty_state_label_ == nullptr ||
+			generate_accuracy_report_button_ == nullptr) {
+			return;
+		}
+
+		QString retained_report_text;
+
+		if (HasAccuracyReportData(
+			task_state_.accuracy_report)) {
+			retained_report_text =
+				task_state_.has_valid_accuracy_report
+				? tr("原有有效报告已保留。")
+				: tr("旧报告仍处于已过期状态。");
+		}
+
+		accuracy_empty_state_label_->setText(
+			tr("生成失败｜%1 %2")
+			.arg(reason, retained_report_text));
+		accuracy_empty_state_label_->setVisible(true);
+
+		UiTheme::SetFeedbackState(
+			accuracy_empty_state_label_,
+			UiTheme::FeedbackState::kError);
+
+		generate_accuracy_report_button_->setText(
+			tr("重试生成"));
+		};
 	if (task_state_.samples.isEmpty()) {
 		QMessageBox::warning(
 			this,
@@ -890,6 +1104,8 @@ HandleGenerateAccuracyReport() {
 		statusBar()->showMessage(
 			tr("精度报告生成失败：没有样本"),
 			5000);
+		set_generation_failure_state(
+			tr("当前任务没有样本。"));
 		return;
 	}
 
@@ -928,25 +1144,31 @@ HandleGenerateAccuracyReport() {
 		statusBar()->showMessage(
 			tr("精度报告生成失败：没有有效确认样本"),
 			5000);
+		set_generation_failure_state(
+			tr("没有符合精度评价规则的确认样本。"));
 		return;
 	}
 
 	// 失败提示只能更新提示、日志和状态栏，
 	// 不能修改 task_state_.accuracy_report。
 	const auto show_generation_failure =
-		[this](const QString& message) {
-		QMessageBox::critical(
-			this,
-			tr("精度报告生成失败"),
-			message);
+		[this, &set_generation_failure_state](
+			const QString& message) {
+				set_generation_failure_state(
+					tr("报告未更新；请查看错误详情后重试。"));
 
-		AppendLog(
-			tr("[精度评价][错误] %1")
-			.arg(message));
+				QMessageBox::critical(
+					this,
+					tr("精度报告生成失败"),
+					message);
 
-		statusBar()->showMessage(
-			tr("精度报告生成失败，已保留旧报告"),
-			5000);
+				AppendLog(
+					tr("[精度评价][错误] %1")
+					.arg(message));
+
+				statusBar()->showMessage(
+					tr("精度报告生成失败，已保留旧报告"),
+					5000);
 		};
 
 	sampling::AccuracyReport next_report;
@@ -1064,6 +1286,9 @@ HandleExportInterpretationResults() {
 			initial_directory);
 
 	if (file_path.isEmpty()) {
+		statusBar()->showMessage(
+			tr("已取消导出解译结果"),
+			3000);
 		return;
 	}
 
@@ -1127,6 +1352,7 @@ HandleExportInterpretationResults() {
 		.arg(pending_count),
 		5000);
 }
+
 void RemoteSamplingValidator::
 HandleExportAccuracyReport() {
 	if (!task_state_.has_valid_accuracy_report ||
@@ -1158,9 +1384,12 @@ HandleExportAccuracyReport() {
 			tr("导出精度报告"),
 			initial_path);
 
-	// 用户取消时不写日志、不修改 report_path，
-	// 也不改变报告有效状态。
+	// 用户取消时仅显示轻量状态栏反馈，
+	// 不写日志、不修改 report_path，也不改变报告有效状态。
 	if (file_path.isEmpty()) {
+		statusBar()->showMessage(
+			tr("已取消导出精度报告"),
+			3000);
 		return;
 	}
 
@@ -1264,6 +1493,9 @@ HandleExportResultPackage() {
 			initial_directory);
 
 	if (parent_directory.isEmpty()) {
+		statusBar()->showMessage(
+			tr("已取消导出成果包"),
+			3000);
 		return;
 	}
 

@@ -920,6 +920,9 @@ HandleExportSamplePoints() {
 			initial_directory);
 
 	if (file_path.isEmpty()) {
+		statusBar()->showMessage(
+			tr("已取消导出抽样点"),
+			3000);
 		return;
 	}
 

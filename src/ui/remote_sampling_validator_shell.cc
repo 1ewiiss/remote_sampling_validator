@@ -970,9 +970,9 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		});
 
 	main_splitter_->addWidget(task_tab_widget_);
-	main_splitter_->setStretchFactor(0, 3);
-	main_splitter_->setStretchFactor(1, 2);
-	main_splitter_->setSizes({ 760, 480 });
+	main_splitter_->setStretchFactor(0, 5);
+	main_splitter_->setStretchFactor(1, 3);
+	main_splitter_->setSizes({ 800, 480 });
 }
 
 void RemoteSamplingValidator::CreateDockWidgets() {
@@ -1033,7 +1033,7 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	addDockWidget(Qt::BottomDockWidgetArea, log_dock_widget_);
 	resizeDocks(
 		{ layer_dock_widget_ },
-		{ 200 },
+		{ 180 },
 		Qt::Horizontal);
 	resizeDocks(
 		{ log_dock_widget_ },
@@ -1097,7 +1097,6 @@ void RemoteSamplingValidator::CreateMenus() {
 
 void RemoteSamplingValidator::CreateToolBar() {
 	QToolBar* const tool_bar = ui_->mainToolBar;
-	tool_bar->setObjectName("main_tool_bar");
 	tool_bar->setWindowTitle(tr("主工具栏"));
 	tool_bar->setAccessibleName(tr("主工具栏"));
 	tool_bar->setAllowedAreas(Qt::TopToolBarArea);
@@ -1133,7 +1132,6 @@ void RemoteSamplingValidator::CreateToolBar() {
 }
 
 void RemoteSamplingValidator::InitializeStatusBar() {
-	statusBar()->setObjectName("status_bar");
 	statusBar()->setAccessibleName(tr("应用状态"));
 	statusBar()->setSizeGripEnabled(false);
 	statusBar()->showMessage(tr("就绪"));
