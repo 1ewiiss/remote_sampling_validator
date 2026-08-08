@@ -5,7 +5,6 @@
 #include "src/core/environment_checker.h"
 #include "src/ui/remote_sampling_validator_internal.h"
 
-#include <QtGui/QKeySequence>
 #include <QtWidgets/QAction>
 #include <QtWidgets/QDockWidget>
 #include <QtWidgets/QTreeWidgetItem>
@@ -24,13 +23,69 @@
 #include <QtWidgets/QToolBar>
 #include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QVBoxLayout>
-#include <QtCore/QList>
-#include <QtCore/QStringList>
 #include <QtWidgets/QTabBar>
-#include <QtGui/QIcon>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStyle>
+#include <QtCore/QList>
+#include <QtCore/QStringList>
+#include <QtGui/QIcon>
+#include <QtGui/QKeySequence>
+#include <QtGui/QPaintEvent>
+#include <QtGui/QPainter>
+#include <QtGui/QPalette>
+#include <QtGui/QFontDatabase>
+#include <QtGui/QTextBlockFormat>
+#include <QtGui/QTextCursor>
+#include <QtGui/QTextDocument>
+
+namespace {
+
+	class LayerTreeWidget final
+		: public QTreeWidget {
+	public:
+		explicit LayerTreeWidget(
+			const QString& empty_text,
+			QWidget* parent = nullptr)
+			: QTreeWidget(parent),
+			empty_text_(empty_text) {}
+
+	protected:
+		void paintEvent(
+			QPaintEvent* event) override {
+			QTreeWidget::paintEvent(event);
+
+			if (topLevelItemCount() > 0) {
+				return;
+			}
+
+			QPainter painter(viewport());
+
+			painter.setRenderHint(
+				QPainter::TextAntialiasing,
+				true);
+
+			painter.setPen(
+				palette().color(
+					QPalette::Disabled,
+					QPalette::Text));
+
+			painter.drawText(
+				viewport()->rect().adjusted(
+					16,
+					16,
+					-16,
+					-16),
+				Qt::AlignCenter |
+				Qt::TextWordWrap,
+				empty_text_);
+		}
+
+	private:
+		QString empty_text_;
+	};
+
+}  // namespace
 
 void RemoteSamplingValidator::AppendLog(
 	const QString& message) {
@@ -490,7 +545,6 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	map_canvas_ = new MapCanvas(main_splitter_);
 	map_canvas_->setObjectName("map_canvas");
 	main_splitter_->addWidget(map_canvas_);
-	map_canvas_->setMinimumWidth(360);
 	map_canvas_->setAccessibleName(tr("地图工作区"));
 	map_canvas_->SetSampleSelectedCallback(
 		[this](int sample_index) {
@@ -986,12 +1040,50 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	auto* layer_layout = new QVBoxLayout(layer_contents);
 	layer_layout->setContentsMargins(4, 4, 4, 4);
 
-	layer_tree_widget_ = new QTreeWidget(layer_contents);
-	layer_tree_widget_->setObjectName("layer_tree_widget");
-	layer_tree_widget_->setHeaderLabel(tr("图层"));
+	layer_tree_widget_ =
+		new LayerTreeWidget(
+			tr("暂无图层\n"
+				"请先通过工具栏或“数据”菜单添加分类图。"),
+			layer_contents);
+
+	layer_tree_widget_->setObjectName(
+		"layer_tree_widget");
+
+	layer_tree_widget_->setAccessibleName(
+		tr("图层列表"));
+
+	layer_tree_widget_->setColumnCount(2);
+
+	layer_tree_widget_->setHeaderLabels(
+		QStringList()
+		<< tr("图层")
+		<< tr("状态"));
+
+	layer_tree_widget_->setRootIsDecorated(false);
+	layer_tree_widget_->setUniformRowHeights(true);
+	layer_tree_widget_->setAllColumnsShowFocus(true);
+	layer_tree_widget_->setTextElideMode(
+		Qt::ElideRight);
+
+	layer_tree_widget_->
+		setHorizontalScrollBarPolicy(
+			Qt::ScrollBarAlwaysOff);
+
+	layer_tree_widget_->setEditTriggers(
+		QAbstractItemView::NoEditTriggers);
 
 	layer_tree_widget_->setSelectionMode(
 		QAbstractItemView::SingleSelection);
+
+	layer_tree_widget_->header()->
+		setSectionResizeMode(
+			0,
+			QHeaderView::Stretch);
+
+	layer_tree_widget_->header()->
+		setSectionResizeMode(
+			1,
+			QHeaderView::ResizeToContents);
 
 	connect(
 		layer_tree_widget_,
@@ -1021,12 +1113,50 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 	auto* log_layout = new QVBoxLayout(log_contents);
 	log_layout->setContentsMargins(4, 4, 4, 4);
 
-	log_text_edit_ = new QPlainTextEdit(log_contents);
-	log_text_edit_->setObjectName("log_text_edit");
+	log_text_edit_ =
+		new QPlainTextEdit(log_contents);
+
+	log_text_edit_->setObjectName(
+		"log_text_edit");
+
+	log_text_edit_->setAccessibleName(
+		tr("运行日志"));
+
 	log_text_edit_->setReadOnly(true);
 	log_text_edit_->setUndoRedoEnabled(false);
+
+	// 保持原最大日志行数不变。
 	log_text_edit_->setMaximumBlockCount(2000);
-	log_text_edit_->setPlaceholderText(tr("运行日志将在此显示"));
+
+	log_text_edit_->setPlaceholderText(
+		tr("运行日志将在此显示"));
+
+	QFont log_font =
+		QFontDatabase::systemFont(
+			QFontDatabase::FixedFont);
+
+	log_font.setPixelSize(12);
+	log_font.setStyleHint(
+		QFont::Monospace);
+
+	log_text_edit_->setFont(log_font);
+
+	// 此时日志文档仍为空，后续 appendPlainText()
+	// 会继承这里设置的块行距。
+	QTextCursor log_cursor(
+		log_text_edit_->document());
+
+	log_cursor.select(
+		QTextCursor::Document);
+
+	QTextBlockFormat log_block_format;
+
+	log_block_format.setLineHeight(
+		125.0,
+		QTextBlockFormat::ProportionalHeight);
+
+	log_cursor.mergeBlockFormat(
+		log_block_format);
 
 	log_layout->addWidget(log_text_edit_);
 	log_dock_widget_->setWidget(log_contents);

@@ -425,6 +425,19 @@ void RemoteSamplingValidator::ApplyStudyAreaLoadResult(
 			0,
 			tr("研究区：%1").arg(file_name));
 
+		study_area_layer_item_->setText(
+			1,
+			tr("已加载"));
+
+		study_area_layer_item_->setIcon(
+			1,
+			style()->standardIcon(
+				QStyle::SP_DialogApplyButton));
+
+		study_area_layer_item_->setToolTip(
+			1,
+			tr("研究区图层已成功加载"));
+
 		study_area_layer_item_->setToolTip(
 			0,
 			display_path);
@@ -678,6 +691,22 @@ LoadClassificationMap(
 				0,
 				tr("分类图：%1")
 				.arg(file_name));
+
+		classification_layer_item_->
+			setText(
+				1,
+				tr("已加载"));
+
+		classification_layer_item_->
+			setIcon(
+				1,
+				style()->standardIcon(
+					QStyle::SP_DialogApplyButton));
+
+		classification_layer_item_->
+			setToolTip(
+				1,
+				tr("分类图图层已成功加载"));
 
 		classification_layer_item_->
 			setToolTip(
@@ -1207,6 +1236,19 @@ UpdateSampleLayerNode() {
 			tr("样本点：%1（%2）")
 			.arg(file_name)
 			.arg(sample_count));
+
+		sample_points_layer_item_->setText(
+			1,
+			tr("已加载"));
+
+		sample_points_layer_item_->setIcon(
+			1,
+			style()->standardIcon(
+				QStyle::SP_DialogApplyButton));
+
+		sample_points_layer_item_->setToolTip(
+			1,
+			tr("样本点图层已成功加载"));
 
 		sample_points_layer_item_->setToolTip(
 			0,

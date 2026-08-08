@@ -11,6 +11,7 @@
 #include <QtWidgets/QGraphicsView>
 
 class QMouseEvent;
+class QPaintEvent;
 
 QT_BEGIN_NAMESPACE
 class QGraphicsItem;
@@ -79,8 +80,14 @@ public:
     bool HasLayer(MapLayerType layer_type) const;
 
 protected:
-    void mousePressEvent(QMouseEvent* event) override;
-    void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(
+        QMouseEvent* event) override;
+
+    void paintEvent(
+        QPaintEvent* event) override;
+
+    void resizeEvent(
+        QResizeEvent* event) override;
 
 private:
     enum class FitMode {

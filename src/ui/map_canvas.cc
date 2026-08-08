@@ -12,6 +12,10 @@
 #include <QtGui/QPixmap>
 #include <QtGui/QResizeEvent>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QFont>
+#include <QtGui/QFontMetrics>
+#include <QtGui/QPaintEvent>
+#include <QtGui/QPalette>
 #include <QtWidgets/QGraphicsEllipseItem>
 #include <QtWidgets/QGraphicsItem>
 #include <QtWidgets/QGraphicsItemGroup>
@@ -45,6 +49,7 @@ namespace {
             UiTheme::Color(
                 UiTheme::ColorRole::
                 kMapSamplePendingOutline);
+
         QBrush brush(Qt::NoBrush);
 
         switch (review_status) {
@@ -53,10 +58,13 @@ namespace {
                 UiTheme::Color(
                     UiTheme::ColorRole::
                     kMapSampleAcceptedOutline);
+
+            // 接受：稳定的实心填充。
             brush = QBrush(
                 UiTheme::Color(
                     UiTheme::ColorRole::
-                    kMapSampleAcceptedFill));
+                    kMapSampleAcceptedFill),
+                Qt::SolidPattern);
             break;
 
         case sampling::ReviewStatus::kRejected:
@@ -64,10 +72,13 @@ namespace {
                 UiTheme::Color(
                     UiTheme::ColorRole::
                     kMapSampleRejectedOutline);
+
+            // 拒绝：密集网点填充，不再只依赖红色。
             brush = QBrush(
                 UiTheme::Color(
                     UiTheme::ColorRole::
-                    kMapSampleRejectedFill));
+                    kMapSampleRejectedFill),
+                Qt::Dense4Pattern);
             break;
 
         case sampling::ReviewStatus::kUncertain:
@@ -75,15 +86,18 @@ namespace {
                 UiTheme::Color(
                     UiTheme::ColorRole::
                     kMapSampleUncertainOutline);
+
+            // 不确定：斜线填充。
             brush = QBrush(
                 UiTheme::Color(
                     UiTheme::ColorRole::
-                    kMapSampleUncertainFill));
+                    kMapSampleUncertainFill),
+                Qt::BDiagPattern);
             break;
 
         case sampling::ReviewStatus::kPending:
         default:
-            // Pending：灰色空心点。
+            // 待确认：空心圆。
             break;
         }
 
@@ -98,6 +112,9 @@ namespace {
 
         item->setPen(pen);
         item->setBrush(brush);
+
+        // 选中点只提高层级和轮廓宽度，不放大点符号，
+        // 避免遮挡附近样本。
         item->setZValue(selected ? 1.0 : 0.0);
     }
 
@@ -114,18 +131,27 @@ MapCanvas::MapCanvas(QWidget* parent)
             UiTheme::ColorRole::kMapBackground));
     setFrameShape(QFrame::StyledPanel);
 
-    setMinimumSize(560, 400);
+    setMinimumSize(360, 280);
     setSizePolicy(
         QSizePolicy::Expanding,
         QSizePolicy::Expanding);
 
-    setRenderHint(QPainter::Antialiasing, true);
-    setRenderHint(QPainter::SmoothPixmapTransform, true);
+    setRenderHint(
+        QPainter::Antialiasing,
+        true);
+
+    // 分类图是离散类别栅格，禁止颜色插值。
+    // 矢量边界和样本点仍由 Antialiasing 保持平滑。
+    setRenderHint(
+        QPainter::SmoothPixmapTransform,
+        false);
 
     // 避免 fitInView 引起滚动条显示状态反复变化。
     // 平移仍然由 QGraphicsView 内部滚动位置完成。
-    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setHorizontalScrollBarPolicy(
+        Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(
+        Qt::ScrollBarAlwaysOff);
 
     setTransformationAnchor(
         QGraphicsView::AnchorViewCenter);
@@ -140,25 +166,31 @@ MapCanvas::MapCanvas(QWidget* parent)
     raster_item_ = scene_->addPixmap(QPixmap());
     raster_item_->setZValue(kRasterZValue);
     raster_item_->setTransformationMode(
-        Qt::SmoothTransformation);
-    raster_item_->setAcceptedMouseButtons(Qt::NoButton);
+        Qt::FastTransformation);
+    raster_item_->setAcceptedMouseButtons(
+        Qt::NoButton);
     raster_item_->setVisible(false);
 
     study_area_item_ =
         scene_->addPath(QPainterPath());
-    study_area_item_->setZValue(kStudyAreaZValue);
-    study_area_item_->setAcceptedMouseButtons(Qt::NoButton);
+    study_area_item_->setZValue(
+        kStudyAreaZValue);
+    study_area_item_->setAcceptedMouseButtons(
+        Qt::NoButton);
     study_area_item_->setVisible(false);
 
     QPen study_area_pen(
         UiTheme::Color(
             UiTheme::ColorRole::
             kMapStudyAreaOutline));
+
     study_area_pen.setWidthF(2.0);
 
-    // 屏幕像素宽度保持不变，放大缩小时边界仍然清楚。
+    // 屏幕像素宽度保持不变，
+    // 放大缩小时边界仍然清楚。
     study_area_pen.setCosmetic(true);
-    study_area_item_->setPen(study_area_pen);
+    study_area_item_->setPen(
+        study_area_pen);
 
     study_area_item_->setBrush(
         QBrush(
@@ -168,11 +200,111 @@ MapCanvas::MapCanvas(QWidget* parent)
 
     sample_points_item_ =
         new QGraphicsItemGroup();
+
     scene_->addItem(sample_points_item_);
+
     sample_points_item_->setZValue(
         kSamplePointsZValue);
+
     sample_points_item_->setVisible(
         sample_points_visible_);
+}
+
+void MapCanvas::paintEvent(
+    QPaintEvent* event) {
+    QGraphicsView::paintEvent(event);
+
+    const bool has_map_content =
+        HasLayer(
+            MapLayerType::kClassificationMap) ||
+        HasLayer(
+            MapLayerType::kStudyArea) ||
+        HasLayer(
+            MapLayerType::kSamplePoints);
+
+    if (has_map_content) {
+        return;
+    }
+
+    const QRect content_rect =
+        viewport()->rect().adjusted(
+            32,
+            32,
+            -32,
+            -32);
+
+    if (content_rect.isEmpty()) {
+        return;
+    }
+
+    QPainter painter(viewport());
+
+    painter.setRenderHint(
+        QPainter::TextAntialiasing,
+        true);
+
+    QFont title_font = font();
+    title_font.setPixelSize(16);
+    title_font.setWeight(
+        QFont::DemiBold);
+
+    QFont hint_font = font();
+    hint_font.setPixelSize(12);
+
+    const int title_height =
+        QFontMetrics(title_font).height();
+
+    const int hint_height =
+        QFontMetrics(hint_font)
+        .lineSpacing() * 2;
+
+    constexpr int kTextGap = 8;
+
+    const int total_height =
+        title_height +
+        kTextGap +
+        hint_height;
+
+    const int top =
+        content_rect.center().y() -
+        total_height / 2;
+
+    const QRect title_rect(
+        content_rect.left(),
+        top,
+        content_rect.width(),
+        title_height);
+
+    const QRect hint_rect(
+        content_rect.left(),
+        top + title_height + kTextGap,
+        content_rect.width(),
+        hint_height);
+
+    painter.setFont(title_font);
+    painter.setPen(
+        palette().color(
+            QPalette::Text));
+
+    painter.drawText(
+        title_rect,
+        Qt::AlignHCenter |
+        Qt::AlignVCenter,
+        tr("暂无地图数据"));
+
+    painter.setFont(hint_font);
+    painter.setPen(
+        palette().color(
+            QPalette::Disabled,
+            QPalette::Text));
+
+    painter.drawText(
+        hint_rect,
+        Qt::AlignHCenter |
+        Qt::AlignTop |
+        Qt::TextWordWrap,
+        tr("请从工具栏添加分类图，"
+            "或使用“数据”菜单导入数据。"));
 }
 
 bool MapCanvas::SetRasterLayer(
