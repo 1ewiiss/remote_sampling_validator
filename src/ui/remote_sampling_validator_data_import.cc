@@ -102,7 +102,7 @@ void RemoteSamplingValidator::ShowClassificationMapError(
         .arg(display_path)
         .arg(display_reason);
 
-    QMessageBox::critical(
+	QMessageBox::warning(
         this,
         tr("分类图加载失败"),
         error_message);
@@ -221,7 +221,7 @@ void RemoteSamplingValidator::ShowStudyAreaError(
 		.arg(display_path)
 		.arg(display_reason);
 
-    QMessageBox::critical(
+	QMessageBox::warning(
         this,
         tr("研究区加载失败"),
         error_message);
@@ -260,7 +260,7 @@ ShowSamplePointsError(
 			display_path,
 			display_reason);
 
-	QMessageBox::critical(
+	QMessageBox::warning(
 		this,
 		tr("样本点导入失败"),
 		error_message);
@@ -975,7 +975,7 @@ HandleExportSamplePoints() {
 			QDir::toNativeSeparators(
 				absolute_path);
 
-		QMessageBox::critical(
+		QMessageBox::warning(
 			this,
 			tr("样本导出失败"),
 			tr("无法导出样本 CSV：\n%1\n\n原因：%2")

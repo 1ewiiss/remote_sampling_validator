@@ -1093,19 +1093,21 @@ HandleGenerateAccuracyReport() {
 			tr("重试生成"));
 		};
 	if (task_state_.samples.isEmpty()) {
-		QMessageBox::warning(
-			this,
-			tr("无法生成精度报告"),
-			tr("当前任务没有样本。"));
+		const QString reason =
+			tr("当前任务没有样本。"
+				"请先在“抽样设计”中生成样本，"
+				"或通过“数据 > 导入样本点”导入已有样本。");
+
+		set_generation_failure_state(reason);
 
 		AppendLog(
-			tr("[精度评价][错误] 当前任务没有样本。"));
+			tr("[精度评价][错误] %1")
+			.arg(reason));
 
 		statusBar()->showMessage(
-			tr("精度报告生成失败：没有样本"),
+			tr("无法生成精度报告：没有样本"),
 			5000);
-		set_generation_failure_state(
-			tr("当前任务没有样本。"));
+
 		return;
 	}
 
@@ -1129,23 +1131,22 @@ HandleGenerateAccuracyReport() {
 
 	if (selection.eligible_samples.isEmpty()) {
 		const QString message =
-			tr("没有符合精度评价规则的样本。\n\n%1")
+			tr("没有符合精度评价规则的样本；%1")
 			.arg(filter_summary);
 
-		QMessageBox::warning(
-			this,
-			tr("无法生成精度报告"),
-			message);
+		set_generation_failure_state(
+			tr("没有符合精度评价规则的确认样本。"
+				"请返回“样本确认”，检查人工类别、"
+				"确认状态、质量等级和原分类值。"));
 
 		AppendLog(
 			tr("[精度评价][错误] %1")
 			.arg(message));
 
 		statusBar()->showMessage(
-			tr("精度报告生成失败：没有有效确认样本"),
+			tr("无法生成精度报告：没有有效确认样本"),
 			5000);
-		set_generation_failure_state(
-			tr("没有符合精度评价规则的确认样本。"));
+
 		return;
 	}
 
@@ -1155,12 +1156,10 @@ HandleGenerateAccuracyReport() {
 		[this, &set_generation_failure_state](
 			const QString& message) {
 				set_generation_failure_state(
-					tr("报告未更新；请查看错误详情后重试。"));
-
-				QMessageBox::critical(
-					this,
-					tr("精度报告生成失败"),
-					message);
+					tr("报告未更新：%1 "
+						"请检查样本确认数据后重试；"
+						"详细内容已写入日志。")
+					.arg(message));
 
 				AppendLog(
 					tr("[精度评价][错误] %1")
@@ -1312,7 +1311,7 @@ HandleExportInterpretationResults() {
 		const QString display_path =
 			QDir::toNativeSeparators(
 				absolute_path);
-		QMessageBox::critical(
+		QMessageBox::warning(
 			this,
 			tr("解译结果导出失败"),
 			tr("无法导出到：\n%1\n\n原因：%2")
@@ -1331,21 +1330,13 @@ HandleExportInterpretationResults() {
 	const QString display_path =
 		QDir::toNativeSeparators(
 			absolute_path);
-	const QString summary =
-		tr("解译结果已导出。\n\n路径：%1\n已导出：%2\nPending：%3")
-		.arg(display_path)
-		.arg(exported_count)
-		.arg(pending_count);
 
 	AppendLog(
 		tr("[解译结果] CSV 导出成功；路径=%1；已导出=%2；Pending=%3")
 		.arg(display_path)
 		.arg(exported_count)
 		.arg(pending_count));
-	QMessageBox::information(
-		this,
-		tr("解译结果导出完成"),
-		summary);
+
 	statusBar()->showMessage(
 		tr("已导出 %1 条解译结果，排除 %2 条 Pending 样本")
 		.arg(exported_count)
@@ -1410,7 +1401,7 @@ HandleExportAccuracyReport() {
 			absolute_path);
 
 	if (!result.ok) {
-		QMessageBox::critical(
+		QMessageBox::warning(
 			this,
 			tr("精度报告导出失败"),
 			tr("无法导出到：\n%1\n\n原因：%2")
@@ -1522,7 +1513,7 @@ HandleExportResultPackage() {
 			&summary);
 
 	if (!result.ok) {
-		QMessageBox::critical(
+		QMessageBox::warning(
 			this,
 			tr("成果包导出失败"),
 			tr("无法在以下目录创建成果包：\n%1\n\n原因：%2")
@@ -1561,24 +1552,6 @@ HandleExportResultPackage() {
 	AppendLog(
 		tr("[成果包] 导出成功；目录=%1；抽样点=%2；解译结果=%3；"
 			"精度报告=%4；工程=%5；总样本=%6；已解译=%7；Pending=%8")
-		.arg(output_directory)
-		.arg(sampling_path)
-		.arg(interpretation_path)
-		.arg(accuracy_path)
-		.arg(project_path)
-		.arg(summary.total_samples)
-		.arg(summary.interpreted_samples)
-		.arg(summary.pending_samples));
-
-	QMessageBox::information(
-		this,
-		tr("成果包导出完成"),
-		tr("成果包目录：%1\n\n"
-			"抽样点：%2\n"
-			"解译结果：%3\n"
-			"精度报告：%4\n"
-			"工程文件：%5\n\n"
-			"总样本：%6　已解译：%7　Pending：%8")
 		.arg(output_directory)
 		.arg(sampling_path)
 		.arg(interpretation_path)

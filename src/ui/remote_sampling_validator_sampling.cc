@@ -1836,15 +1836,6 @@ HandleBrowseStratificationLayer() {
 			QStringList(),
 			QString());
 
-		QMessageBox::critical(
-			this,
-			tr("无法读取分层字段"),
-			tr("无法读取外部分层图层字段：\n%1\n\n原因：%2")
-			.arg(
-				QDir::toNativeSeparators(
-					absolute_path),
-				result.message));
-
 		AppendLog(
 			tr("[分层统计][错误] 读取字段失败；"
 				"路径=%1；原因=%2")
@@ -1861,7 +1852,9 @@ HandleBrowseStratificationLayer() {
 
 		if (path_error_label != nullptr) {
 			path_error_label->setText(
-				tr("[读取失败] %1")
+				tr("[读取失败] %1 "
+					"请确认图层文件可读取且包含属性字段，"
+					"然后重新选择。")
 				.arg(result.message));
 
 			path_error_label->setVisible(true);
@@ -1877,6 +1870,10 @@ HandleBrowseStratificationLayer() {
 
 		browse_stratification_layer_button_->
 			setFocus(Qt::OtherFocusReason);
+
+		statusBar()->showMessage(
+			tr("分层图层字段读取失败"),
+			5000);
 
 		return;
 	}
@@ -1932,15 +1929,6 @@ HandleBrowseClusterLayer() {
 			QStringList(),
 			QString());
 
-		QMessageBox::critical(
-			this,
-			tr("无法读取群编号字段"),
-			tr("无法读取群单元图层字段：\n%1\n\n原因：%2")
-			.arg(
-				QDir::toNativeSeparators(
-					absolute_path),
-				result.message));
-
 		AppendLog(
 			tr("[整群统计][错误] 读取字段失败；"
 				"路径=%1；原因=%2")
@@ -1957,7 +1945,9 @@ HandleBrowseClusterLayer() {
 
 		if (path_error_label != nullptr) {
 			path_error_label->setText(
-				tr("[读取失败] %1")
+				tr("[读取失败] %1 "
+					"请确认群单元图层可读取且包含群编号字段，"
+					"然后重新选择。")
 				.arg(result.message));
 
 			path_error_label->setVisible(true);
@@ -1973,6 +1963,10 @@ HandleBrowseClusterLayer() {
 
 		browse_cluster_layer_button_->
 			setFocus(Qt::OtherFocusReason);
+
+		statusBar()->showMessage(
+			tr("群编号字段读取失败"),
+			5000);
 
 		return;
 	}
@@ -2002,15 +1996,28 @@ HandleRefreshStratumPlan() {
 		false,
 		true,
 		&field_errors)) {
-		RefreshSamplingDesign();
+		ApplySamplingFieldErrors(field_errors);
 
-		QMessageBox::warning(
-			this,
-			tr("无法读取分层统计"),
-			errors.join(QStringLiteral("\n")));
+		sampling_error_label_->setText(
+			tr("[参数无效] 请修正：\n• %1")
+			.arg(errors.join(
+				QStringLiteral("\n• "))));
+
+		UiTheme::SetFeedbackState(
+			sampling_error_label_,
+			UiTheme::FeedbackState::kError);
 
 		FocusFirstInvalidSamplingField(
 			field_errors);
+
+		AppendLog(
+			tr("[分层统计][参数错误] %1")
+			.arg(errors.join(
+				QStringLiteral("；"))));
+
+		statusBar()->showMessage(
+			tr("无法读取分层统计，请修正参数"),
+			5000);
 
 		return;
 	}
@@ -2045,21 +2052,21 @@ HandleRefreshStratumPlan() {
 
 	if (!result.ok) {
 		stratum_plan_status_label_->setText(
-			tr("[刷新失败] %1")
+			tr("[刷新失败] %1 "
+				"请检查分层来源、分层字段和样本数量后重试。")
 			.arg(result.message));
 
 		UiTheme::SetFeedbackState(
 			stratum_plan_status_label_,
 			UiTheme::FeedbackState::kError);
 
-		QMessageBox::critical(
-			this,
-			tr("读取分层统计失败"),
-			result.message);
-
 		AppendLog(
 			tr("[分层统计][错误] %1")
 			.arg(result.message));
+
+		statusBar()->showMessage(
+			tr("分层计划刷新失败"),
+			5000);
 
 		return;
 	}
@@ -2136,14 +2143,29 @@ HandleRefreshClusterInfo() {
 		false,
 		true,
 		&field_errors)) {
-		RefreshSamplingDesign();
+		ApplySamplingFieldErrors(field_errors);
 
-		QMessageBox::warning(
-			this,
-			tr("无法读取可用群数量"),
-			errors.join(QStringLiteral("\n")));
+		sampling_error_label_->setText(
+			tr("[参数无效] 请修正：\n• %1")
+			.arg(errors.join(
+				QStringLiteral("\n• "))));
+
+		UiTheme::SetFeedbackState(
+			sampling_error_label_,
+			UiTheme::FeedbackState::kError);
+
 		FocusFirstInvalidSamplingField(
 			field_errors);
+
+		AppendLog(
+			tr("[整群统计][参数错误] %1")
+			.arg(errors.join(
+				QStringLiteral("；"))));
+
+		statusBar()->showMessage(
+			tr("无法读取可用群数量，请修正参数"),
+			5000);
+
 		return;
 	}
 
@@ -2176,21 +2198,21 @@ HandleRefreshClusterInfo() {
 
 	if (!result.ok) {
 		available_cluster_count_label_->setText(
-			tr("[刷新失败] %1")
+			tr("[刷新失败] %1 "
+				"请检查群单元图层和群编号字段后重试。")
 			.arg(result.message));
 
 		UiTheme::SetFeedbackState(
 			available_cluster_count_label_,
 			UiTheme::FeedbackState::kError);
 
-		QMessageBox::critical(
-			this,
-			tr("读取可用群数量失败"),
-			result.message);
-
 		AppendLog(
 			tr("[整群统计][错误] %1")
 			.arg(result.message));
+
+		statusBar()->showMessage(
+			tr("可用群数量读取失败"),
+			5000);
 
 		return;
 	}
@@ -3023,13 +3045,17 @@ HandleGenerateSamples() {
 		&field_errors)) {
 		RefreshSamplingDesign();
 
-		QMessageBox::warning(
-			this,
-			tr("无法生成样本"),
-			errors.join(QStringLiteral("\n")));
-
 		FocusFirstInvalidSamplingField(
 			field_errors);
+
+		AppendLog(
+			tr("[抽样参数][错误] %1")
+			.arg(errors.join(
+				QStringLiteral("；"))));
+
+		statusBar()->showMessage(
+			tr("抽样参数无效，请修正标记字段"),
+			5000);
 
 		return;
 	}
@@ -3087,25 +3113,21 @@ HandleGenerateSamples() {
 
 	if (!result.ok) {
 		sampling_error_label_->setText(
-			tr("[生成失败] %1")
+			tr("[生成失败] %1 "
+				"当前样本没有被替换；"
+				"请检查分类图、研究区和抽样参数后重试。")
 			.arg(result.message));
 
 		UiTheme::SetFeedbackState(
 			sampling_error_label_,
 			UiTheme::FeedbackState::kError);
 
-		// 对话框正文直接显示 B 的原始错误信息。
-		QMessageBox::critical(
-			this,
-			tr("样本生成失败"),
-			result.message);
-
 		AppendLog(
 			tr("[抽样][错误] %1")
 			.arg(result.message));
 
 		statusBar()->showMessage(
-			tr("样本生成失败"),
+			tr("样本生成失败，原有样本保持不变"),
 			5000);
 
 		return;

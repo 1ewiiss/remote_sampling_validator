@@ -1,7 +1,7 @@
 #include "src/ui/remote_sampling_validator.h"
 #include "src/ui/remote_sampling_validator_internal.h"
 #include "src/ui/map_canvas.h"
-
+#include "src/ui/ui_theme.h"
 #include "src/core/project_file.h"
 #include "src/core/raster_reader.h"
 #include "src/core/vector_reader.h"
@@ -16,9 +16,12 @@
 #include <QtWidgets/QAction>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QFileDialog>
-#include <QtWidgets/QInputDialog>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QStatusBar>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QVBoxLayout>
 
 using remote_sampling_validator_internal::SetTaskParseError;
 using remote_sampling_validator_internal::TaskStateFromJson;
@@ -120,6 +123,16 @@ SaveTaskToFile(
                 QDir::toNativeSeparators(
                     normalized_path),
                 save_result.message));
+        AppendLog(
+            tr("[任务][错误] 工程保存失败；路径=%1；原因=%2")
+            .arg(
+                QDir::toNativeSeparators(
+                    normalized_path),
+                save_result.message));
+
+        statusBar()->showMessage(
+            tr("工程保存失败，修改仍未保存"),
+            5000);
         return false;
     }
 
@@ -184,30 +197,124 @@ HandleNewTask() {
         return;
     }
 
-    bool accepted = false;
+    QDialog task_name_dialog(this);
+    task_name_dialog.setWindowTitle(
+        tr("新建验证任务"));
+
+    auto* dialog_layout =
+        new QVBoxLayout(&task_name_dialog);
+
+    auto* task_name_label =
+        new QLabel(
+            tr("任务名称："),
+            &task_name_dialog);
+
+    auto* task_name_line_edit =
+        new QLineEdit(&task_name_dialog);
+
+    task_name_line_edit->setText(
+        tr("未命名任务"));
+    task_name_line_edit->selectAll();
+
+    task_name_label->setBuddy(
+        task_name_line_edit);
+
+    auto* task_name_error_label =
+        new QLabel(&task_name_dialog);
+
+    task_name_error_label->setWordWrap(true);
+    task_name_error_label->setVisible(false);
+
+    UiTheme::SetTextRole(
+        task_name_error_label,
+        UiTheme::TextRole::kCaption);
+
+    auto* dialog_button_box =
+        new QDialogButtonBox(
+            QDialogButtonBox::Ok |
+            QDialogButtonBox::Cancel,
+            &task_name_dialog);
+
+    QPushButton* const create_task_button =
+        dialog_button_box->button(
+            QDialogButtonBox::Ok);
+
+    create_task_button->setText(
+        tr("创建任务"));
+
+    UiTheme::SetControlRole(
+        create_task_button,
+        UiTheme::ControlRole::kPrimary);
+
+    const auto update_name_validation =
+        [this,
+        task_name_line_edit,
+        task_name_error_label,
+        create_task_button]() {
+        const bool is_valid =
+            !task_name_line_edit->
+            text().trimmed().isEmpty();
+
+        task_name_error_label->setText(
+            is_valid
+            ? QString()
+            : tr("任务名称为空：无法创建可识别任务。"
+                "请输入至少 1 个非空白字符。"));
+
+        task_name_error_label->setVisible(
+            !is_valid);
+
+        UiTheme::SetFeedbackState(
+            task_name_line_edit,
+            is_valid
+            ? UiTheme::FeedbackState::kNone
+            : UiTheme::FeedbackState::kError);
+
+        UiTheme::SetFeedbackState(
+            task_name_error_label,
+            is_valid
+            ? UiTheme::FeedbackState::kNone
+            : UiTheme::FeedbackState::kError);
+
+        create_task_button->setEnabled(
+            is_valid);
+        };
+
+    connect(
+        task_name_line_edit,
+        &QLineEdit::textChanged,
+        this,
+        [update_name_validation](const QString&) {
+            update_name_validation();
+        });
+
+    connect(
+        dialog_button_box,
+        &QDialogButtonBox::accepted,
+        &task_name_dialog,
+        &QDialog::accept);
+
+    connect(
+        dialog_button_box,
+        &QDialogButtonBox::rejected,
+        &task_name_dialog,
+        &QDialog::reject);
+
+    dialog_layout->addWidget(task_name_label);
+    dialog_layout->addWidget(task_name_line_edit);
+    dialog_layout->addWidget(task_name_error_label);
+    dialog_layout->addWidget(dialog_button_box);
+
+    update_name_validation();
+    task_name_line_edit->setFocus();
+
+    if (task_name_dialog.exec() !=
+        QDialog::Accepted) {
+        return;
+    }
 
     const QString task_name =
-        QInputDialog::getText(
-            this,
-            tr("新建验证任务"),
-            tr("任务名称："),
-            QLineEdit::Normal,
-            tr("未命名任务"),
-            &accepted)
-        .trimmed();
-
-    // 用户取消或没有提供有效名称时不改变当前任务。
-    if (!accepted) {
-        return;
-    }
-
-    if (task_name.isEmpty()) {
-        QMessageBox::warning(
-            this,
-            tr("无法新建任务"),
-            tr("任务名称不能为空。"));
-        return;
-    }
+        task_name_line_edit->text().trimmed();
     if (!MaybeResolveUnsavedReview()) {
         return;
     }
@@ -286,10 +393,22 @@ HandleOpenTask() {
         absolute_path,
         &next_state,
         &error_message)) {
-        QMessageBox::critical(
+        QMessageBox::warning(
             this,
             tr("打开工程失败"),
             error_message);
+
+        AppendLog(
+            tr("[任务][错误] 工程读取失败；路径=%1；原因=%2")
+            .arg(
+                QDir::toNativeSeparators(
+                    absolute_path),
+                error_message));
+
+        statusBar()->showMessage(
+            tr("打开工程失败：文件无法读取"),
+            5000);
+
         return;
     }
 
@@ -297,10 +416,22 @@ HandleOpenTask() {
     if (!ValidateTaskReferences(
         next_state,
         &error_message)) {
-        QMessageBox::critical(
+        QMessageBox::warning(
             this,
             tr("打开工程失败"),
             error_message);
+
+        AppendLog(
+            tr("[任务][错误] 工程引用校验失败；路径=%1；原因=%2")
+            .arg(
+                QDir::toNativeSeparators(
+                    absolute_path),
+                error_message));
+
+        statusBar()->showMessage(
+            tr("打开工程失败：引用文件不可用"),
+            5000);
+
         return;
     }
     // 文件和引用都有效后，再处理当前任务未保存修改。
@@ -353,10 +484,18 @@ HandleOpenTask() {
                 tr("\n\n旧任务已经恢复。");
         }
 
-        QMessageBox::critical(
-            this,
-            tr("打开工程失败"),
-            message);
+        if (rollback_ok) {
+            QMessageBox::warning(
+                this,
+                tr("打开工程失败"),
+                message);
+        }
+        else {
+            QMessageBox::critical(
+                this,
+                tr("打开工程失败"),
+                message);
+        }
 
         AppendLog(
             tr("[任务][错误] 打开工程失败；"

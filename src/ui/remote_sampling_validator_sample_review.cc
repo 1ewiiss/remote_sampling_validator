@@ -17,6 +17,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QTimer>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QScrollArea>
@@ -162,12 +163,13 @@ namespace {
 			return;
 		}
 
+		form_layout->setContentsMargins(0, 0, 0, 0);
+		form_layout->setHorizontalSpacing(16);
+		form_layout->setVerticalSpacing(10);
 		form_layout->setFieldGrowthPolicy(
 			QFormLayout::AllNonFixedFieldsGrow);
-
 		form_layout->setRowWrapPolicy(
 			QFormLayout::WrapLongRows);
-
 		form_layout->setLabelAlignment(
 			Qt::AlignLeft | Qt::AlignVCenter);
 	}
@@ -1279,6 +1281,7 @@ ClearReviewSaveFeedback() {
 	}
 
 	review_save_error_label_->clear();
+	review_save_error_label_->setVisible(false);
 
 	UiTheme::SetFeedbackState(
 		review_save_error_label_,
@@ -1290,6 +1293,7 @@ ClearReviewValidationFeedback() {
 	if (ground_truth_label_error_label_ !=
 		nullptr) {
 		ground_truth_label_error_label_->clear();
+		ground_truth_label_error_label_->setVisible(false);
 
 		UiTheme::SetFeedbackState(
 			ground_truth_label_error_label_,
@@ -1392,12 +1396,14 @@ SaveCurrentReview() {
 		!ground_truth_label_line_edit_->
 		hasAcceptableInput()) {
 		const QString error_message =
-			tr("请输入大于或等于 0 的整数。");
+			tr("人工类别无效：当前内容不能作为类别编号。"
+				"请填写大于或等于 0 的整数。");
 
 		if (ground_truth_label_error_label_ !=
 			nullptr) {
 			ground_truth_label_error_label_->setText(
 				error_message);
+			ground_truth_label_error_label_->setVisible(true);
 
 			UiTheme::SetFeedbackState(
 				ground_truth_label_error_label_,
@@ -1496,32 +1502,30 @@ SaveCurrentReview() {
 			tr("质量评价失败：%1")
 			.arg(calculate_result.message);
 
-		const QString recovery_message =
-			tr("%1\n\n"
-				"当前填写内容仍然保留。"
-				"请检查质量因素后重新保存。")
-			.arg(error_message);
-
 		if (review_save_error_label_ != nullptr) {
 			review_save_error_label_->setText(
 				tr("%1 当前输入仍然保留；"
-					"请检查质量因素后重试。")
+					"请检查质量因素后重新保存。")
 				.arg(error_message));
+
+			review_save_error_label_->setVisible(true);
 
 			UiTheme::SetFeedbackState(
 				review_save_error_label_,
 				UiTheme::FeedbackState::kError);
 		}
 
-		QMessageBox::warning(
-			this,
-			tr("无法保存确认"),
-			recovery_message);
+		confidence_combo_box_->setFocus(
+			Qt::OtherFocusReason);
 
 		AppendLog(
 			tr("[质量][错误] sample_id=%1；%2")
 			.arg(sample_id)
 			.arg(error_message));
+
+		statusBar()->showMessage(
+			tr("确认保存失败，请检查质量因素"),
+			5000);
 
 		return false;
 	}
@@ -1540,34 +1544,30 @@ SaveCurrentReview() {
 			tr("设置人工质量等级失败：%1")
 			.arg(manual_level_result.message);
 
-		const QString recovery_message =
-			tr("%1\n\n"
-				"当前填写内容仍然保留。"
-				"请重新选择 A–E 质量等级后保存。")
-			.arg(error_message);
-
 		if (review_save_error_label_ != nullptr) {
 			review_save_error_label_->setText(
 				tr("%1 当前输入仍然保留；"
-					"请重新选择 A–E 质量等级后重试。")
+					"请重新选择 A–E 质量等级后保存。")
 				.arg(error_message));
+
+			review_save_error_label_->setVisible(true);
 
 			UiTheme::SetFeedbackState(
 				review_save_error_label_,
 				UiTheme::FeedbackState::kError);
 		}
 
-		QMessageBox::warning(
-			this,
-			tr("无法保存确认"),
-			recovery_message);
-
-		quality_level_combo_box_->setFocus();
+		quality_level_combo_box_->setFocus(
+			Qt::OtherFocusReason);
 
 		AppendLog(
 			tr("[质量][错误] sample_id=%1；%2")
 			.arg(sample_id)
 			.arg(error_message));
+
+		statusBar()->showMessage(
+			tr("确认保存失败，请重新选择质量等级"),
+			5000);
 
 		return false;
 	}
@@ -1601,6 +1601,40 @@ SaveCurrentReview() {
 
 	// 一次性刷新颜色、表格和统计。
 	RefreshSampleViews();
+
+	if (review_save_error_label_ != nullptr) {
+		const QString feedback_message =
+			tr("[保存成功] 样本 %1 的确认结果已保存。")
+			.arg(sample_id);
+
+		review_save_error_label_->setText(
+			feedback_message);
+		review_save_error_label_->setVisible(true);
+
+		UiTheme::SetFeedbackState(
+			review_save_error_label_,
+			UiTheme::FeedbackState::kSuccess);
+
+		QLabel* const feedback_label =
+			review_save_error_label_;
+
+		QTimer::singleShot(
+			5000,
+			feedback_label,
+			[feedback_label, feedback_message]() {
+				if (feedback_label->text() !=
+					feedback_message) {
+					return;
+				}
+
+				feedback_label->clear();
+				feedback_label->setVisible(false);
+
+				UiTheme::SetFeedbackState(
+					feedback_label,
+					UiTheme::FeedbackState::kNone);
+			});
+	}
 
 	AppendLog(
 		tr("[确认] sample_id=%1；"
@@ -1933,6 +1967,7 @@ CreateSampleConfirmationPage() {
 
 	ground_truth_label_error_label_->setWordWrap(
 		true);
+	ground_truth_label_error_label_->setVisible(false);
 
 	UiTheme::SetTextRole(
 		ground_truth_label_error_label_,
@@ -2094,13 +2129,31 @@ CreateSampleConfirmationPage() {
 
 	review_note_text_edit_->setTabChangesFocus(true);
 
-	classification_layout->addRow(
-		tr("人工类别："),
+	auto* ground_truth_field =
+		new QWidget(classification_group_box);
+
+	auto* ground_truth_field_layout =
+		new QVBoxLayout(ground_truth_field);
+
+	ground_truth_field_layout->setContentsMargins(
+		0, 0, 0, 0);
+	ground_truth_field_layout->setSpacing(4);
+	ground_truth_field_layout->addWidget(
+		ground_truth_label_line_edit_);
+	ground_truth_field_layout->addWidget(
+		ground_truth_label_error_label_);
+
+	auto* ground_truth_label =
+		new QLabel(
+			tr("人工类别："),
+			classification_group_box);
+
+	ground_truth_label->setBuddy(
 		ground_truth_label_line_edit_);
 
 	classification_layout->addRow(
-		QString(),
-		ground_truth_label_error_label_);
+		ground_truth_label,
+		ground_truth_field);
 
 	review_status_layout->addRow(
 		tr("状态："),
@@ -2377,7 +2430,7 @@ CreateSampleConfirmationPage() {
 
 	lower_scroll_area->
 		setHorizontalScrollBarPolicy(
-			Qt::ScrollBarAsNeeded);
+			Qt::ScrollBarAlwaysOff);
 
 	lower_scroll_area->setWidget(
 		lower_widget);

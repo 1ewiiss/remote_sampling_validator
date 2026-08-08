@@ -16,6 +16,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 #include <QtCore/QThread>
+#include <QtCore/QHash>
 #include <QtGui/QClipboard>
 #include <QtGui/QIcon>
 #include <QtGui/QPainter>
@@ -1253,19 +1254,45 @@ HandleStartBatchTasks() {
 
 	sampling::SamplingParameters parameters;
 	QStringList errors;
+	QHash<QWidget*, QStringList> field_errors;
 
-	// false：批处理不要求分层/整群预览已经刷新。
-	// 第二个 false：不要求当前单研究区已加载，
-	// 因为每行任务都有自己的研究区路径。
+	// 批处理不要求预览，也不要求当前单研究区已经加载。
 	if (!ValidateSamplingParameters(
 		&parameters,
 		&errors,
 		false,
-		false)) {
-		QMessageBox::warning(
-			this,
-			tr("无法开始批处理"),
-			errors.join(QStringLiteral("\n")));
+		false,
+		&field_errors)) {
+		ApplySamplingFieldErrors(field_errors);
+
+		if (sampling_error_label_ != nullptr) {
+			sampling_error_label_->setText(
+				tr("[批处理参数无效] 请修正：\n• %1")
+				.arg(errors.join(
+					QStringLiteral("\n• "))));
+
+			UiTheme::SetFeedbackState(
+				sampling_error_label_,
+				UiTheme::FeedbackState::kError);
+		}
+
+		if (task_tab_widget_ != nullptr &&
+			sampling_design_page_index_ >= 0) {
+			task_tab_widget_->setCurrentIndex(
+				sampling_design_page_index_);
+		}
+
+		FocusFirstInvalidSamplingField(
+			field_errors);
+
+		AppendLog(
+			tr("[批处理][参数错误] %1")
+			.arg(errors.join(
+				QStringLiteral("；"))));
+
+		statusBar()->showMessage(
+			tr("批处理参数无效，请修正标记字段"),
+			5000);
 
 		return;
 	}
@@ -1960,14 +1987,23 @@ UpdateBatchButtons() {
 		: tr("开始批处理"));
 
 	if (batch_summary_label_ != nullptr) {
-		QString summary_text =
-			tr("总计 %1｜排队 %2｜运行 %3｜"
-				"成功 %4｜失败 %5")
-			.arg(total_count)
-			.arg(queued_count)
-			.arg(running_count)
-			.arg(completed_count)
-			.arg(failed_count);
+		QString summary_text;
+
+		if (total_count == 0) {
+			summary_text =
+				tr("队列为空｜点击“添加任务”选择一个或多个研究区，"
+					"然后选择输出目录并开始批处理。");
+		}
+		else {
+			summary_text =
+				tr("总计 %1｜排队 %2｜运行 %3｜"
+					"成功 %4｜失败 %5")
+				.arg(total_count)
+				.arg(queued_count)
+				.arg(running_count)
+				.arg(completed_count)
+				.arg(failed_count);
+		}
 
 		if (selected_is_failed) {
 			const QTableWidgetItem* id_item =

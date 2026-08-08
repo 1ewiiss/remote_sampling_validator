@@ -317,6 +317,18 @@ QPlainTextEdit:focus {
 	border: 2px solid {{focus}};
 }
 
+QLineEdit[readOnly="true"],
+QPlainTextEdit[readOnly="true"] {
+	color: {{textPrimary}};
+	background-color: {{surfaceAlternate}};
+	border-color: {{border}};
+}
+
+QLineEdit[readOnly="true"]:hover,
+QPlainTextEdit[readOnly="true"]:hover {
+	border-color: {{border}};
+}
+
 QLineEdit:disabled,
 QComboBox:disabled,
 QPlainTextEdit:disabled {
