@@ -522,6 +522,8 @@ private:
 
 	// 批处理页。
 	QTableWidget* batch_task_table_widget_ = nullptr;
+	QLabel* batch_summary_label_ = nullptr;
+	QLabel* batch_availability_label_ = nullptr;
 	QPushButton* add_batch_task_button_ = nullptr;
 	QPushButton* remove_batch_task_button_ = nullptr;
 	QPushButton* clear_queued_batch_tasks_button_ = nullptr;
