@@ -187,13 +187,6 @@ QToolButton:pressed {
 	border-color: {{primaryPressed}};
 }
 
-QPushButton:focus,
-QToolButton:focus {
-	border: 2px solid {{focus}};
-	padding-left: 11px;
-	padding-right: 11px;
-}
-
 QPushButton:checked,
 QToolButton:checked {
 	color: {{primary}};
@@ -252,6 +245,20 @@ QToolButton[uiRole="text"]:hover {
 	border-color: transparent;
 }
 
+QPushButton[uiRole="text"]:checked,
+QToolButton[uiRole="text"]:checked {
+	color: {{primary}};
+	background-color: {{selection}};
+	border-color: {{primary}};
+}
+
+QPushButton[uiRole="text"]:pressed,
+QToolButton[uiRole="text"]:pressed {
+	color: {{primaryPressed}};
+	background-color: {{controlPressed}};
+	border-color: transparent;
+}
+
 QPushButton:disabled,
 QToolButton:disabled,
 QPushButton[uiRole="primary"]:disabled,
@@ -261,6 +268,13 @@ QToolButton[uiRole="danger"]:disabled {
 	color: {{disabledText}};
 	background-color: {{disabledBackground}};
 	border-color: {{border}};
+}
+
+QPushButton:focus:enabled,
+QToolButton:focus:enabled {
+	border: 2px solid {{focus}};
+	padding-left: 11px;
+	padding-right: 11px;
 }
 
 QLineEdit,
