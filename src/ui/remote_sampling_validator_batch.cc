@@ -2141,7 +2141,15 @@ UpdateBatchButtons() {
 		add_classification_map_action_->setEnabled(
 			!is_batch_running_);
 	}
+	if (add_study_area_action_ != nullptr) {
+		add_study_area_action_->setEnabled(
+			!is_batch_running_);
+	}
 
+	if (import_sample_points_action_ != nullptr) {
+		import_sample_points_action_->setEnabled(
+			!is_batch_running_);
+	}
 	if (sampling_method_combo_box_ != nullptr) {
 		sampling_method_combo_box_->setEnabled(
 			!is_batch_running_ &&

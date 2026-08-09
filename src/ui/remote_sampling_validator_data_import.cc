@@ -798,7 +798,13 @@ LoadClassificationMap(
 void RemoteSamplingValidator::
 HandleAddStudyArea() {
 	QString initial_directory;
-
+	if (is_batch_running_) {
+		QMessageBox::information(
+			this,
+			tr("批处理正在运行"),
+			tr("请等待批处理队列结束后再替换研究区。"));
+		return;
+	}
 	if (!task_state_.study_area_path.isEmpty()) {
 		initial_directory =
 			QFileInfo(task_state_.study_area_path)
@@ -931,6 +937,13 @@ LoadStudyArea(
 
 void RemoteSamplingValidator::
 HandleImportSamplePoints() {
+	if (is_batch_running_) {
+		QMessageBox::information(
+			this,
+			tr("批处理正在运行"),
+			tr("请等待批处理队列结束后再导入样本点。"));
+		return;
+	}
 	if (raster_reader_ == nullptr ||
 		!raster_reader_->IsOpen()) {
 		QMessageBox::warning(
