@@ -126,8 +126,10 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\core\crs_service.cc" />
     <ClCompile Include="src\core\result_package_exporter.cc" />
     <ClCompile Include="src\ui\ui_theme.cc" />
+    <ClInclude Include="src\core\crs_service.h" />
     <ClInclude Include="src\core\result_package_exporter.h" />
     <ClInclude Include="src\ui\ui_theme.h" />
     <QtRcc Include="src\resources\remote_sampling_validator.qrc" />

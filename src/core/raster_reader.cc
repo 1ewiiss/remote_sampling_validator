@@ -492,14 +492,34 @@ namespace sampling {
 		next_info.data_type = first_band->GetRasterDataType();
 		next_info.data_type_name = QString::fromUtf8(GDALGetDataTypeName(next_info.data_type));
 
-		const char* projection = dataset->GetProjectionRef();
-		if (projection != nullptr) {
-			next_info.projection_wkt = QString::fromUtf8(projection);
-		}
-		if (next_info.projection_wkt.isEmpty()) {
-			Close();
-			return OperationResult::Fail("Raster has no projection: " + file_path);
-		}
+        const char* projection =
+            dataset->GetProjectionRef();
+
+        const QString projection_definition =
+            projection == nullptr
+            ? QString()
+            : QString::fromUtf8(projection);
+
+        next_info.crs_info =
+            CrsService::ParseDefinition(
+                projection_definition);
+
+        if (!next_info.crs_info.has_crs) {
+            Close();
+            return OperationResult::Fail(
+                "Raster has no CRS: " + file_path);
+        }
+
+        if (!next_info.crs_info.is_parseable ||
+            next_info.crs_info.normalized_wkt
+            .isEmpty()) {
+            Close();
+            return OperationResult::Fail(
+                "Raster CRS is invalid: " + file_path);
+        }
+
+        next_info.projection_wkt =
+            next_info.crs_info.normalized_wkt;
 
         double raw_geo_transform[6] = {
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0

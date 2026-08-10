@@ -8,6 +8,7 @@
 
 #include "core_types.h"
 #include "map_display_types.h"
+#include "crs_service.h"
 
 namespace sampling {
 
@@ -26,6 +27,7 @@ struct RasterInfo {
     GDALDataType data_type = GDT_Unknown;
     QString data_type_name;
     QString projection_wkt;
+    CrsInfo crs_info;
     std::array<double, 6> geo_transform = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     bool has_geo_transform = false;
     RasterExtent extent;

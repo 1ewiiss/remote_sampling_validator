@@ -5,6 +5,7 @@
 #include "src/core/raster_reader.h"
 #include "src/core/sample_io.h"
 #include "src/core/vector_reader.h"
+#include "src/core/crs_service.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -16,9 +17,11 @@
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QTreeWidgetItem>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QInputDialog>
+#include <QtWidgets/QLineEdit>
 #include <QtGui/QFont>
 #include <QtGui/QIcon>
-#include <QtWidgets/QStyle>
 
 using remote_sampling_validator_internal::FormatExtent;
 using remote_sampling_validator_internal::SelectCsvExportPath;
@@ -73,6 +76,151 @@ namespace {
 				QMessageBox::No);
 
 		return answer == QMessageBox::Yes;
+	}
+	QString CrsAuthorityText(
+		const sampling::CrsInfo& info) {
+		if (info.authority.isEmpty() ||
+			info.code.isEmpty()) {
+			return QObject::tr("未识别");
+		}
+
+		return QStringLiteral("%1:%2")
+			.arg(info.authority, info.code);
+	}
+
+	QString CrsTypeText(
+		const sampling::CrsInfo& info) {
+		if (info.is_geographic) {
+			return QObject::tr("地理坐标系");
+		}
+
+		if (info.is_projected) {
+			return QObject::tr("投影坐标系");
+		}
+
+		return QObject::tr("其他/未知");
+	}
+
+	QString CrsSummaryText(
+		const QString& title,
+		const sampling::CrsInfo& info) {
+		return QObject::tr(
+			"%1\n"
+			"  名称：%2\n"
+			"  标识：%3\n"
+			"  类型：%4\n"
+			"  Datum：%5\n"
+			"  Ellipsoid：%6\n"
+			"  单位：%7（换算系数 %8）\n"
+			"  轴顺序：%9")
+			.arg(
+				title,
+				info.name.isEmpty()
+				? QObject::tr("未命名")
+				: info.name,
+				CrsAuthorityText(info),
+				CrsTypeText(info),
+				info.datum.isEmpty()
+				? QObject::tr("未识别")
+				: info.datum,
+				info.ellipsoid.isEmpty()
+				? QObject::tr("未识别")
+				: info.ellipsoid,
+				info.unit_name.isEmpty()
+				? QObject::tr("未识别")
+				: info.unit_name,
+				QString::number(
+					info.unit_to_si_factor,
+					'g',
+					15),
+				info.axis_order);
+	}
+
+	bool ConfirmCrsValidation(
+		QWidget* parent,
+		const QString& title,
+		const sampling::CrsValidationResult& result,
+		bool show_intersection = true) {
+		QString summary =
+			CrsSummaryText(
+				QObject::tr("源 CRS"),
+				result.source);
+
+		summary += QStringLiteral("\n\n");
+
+		summary +=
+			CrsSummaryText(
+				QObject::tr("目标 CRS"),
+				result.target);
+
+		summary += QObject::tr(
+			"\n\n比较结果：%1")
+			.arg(
+				sampling::CrsService::
+				RelationToString(result.relation));
+
+		if (result.extent_checked) {
+			summary += QObject::tr(
+				"\n转换后范围：X[%1, %2]，Y[%3, %4]")
+				.arg(
+					QString::number(
+						result.transformed_extent.min_x,
+						'g',
+						15),
+					QString::number(
+						result.transformed_extent.max_x,
+						'g',
+						15),
+					QString::number(
+						result.transformed_extent.min_y,
+						'g',
+						15),
+					QString::number(
+						result.transformed_extent.max_y,
+						'g',
+						15));
+		}
+
+		if (show_intersection &&
+			result.extent_checked) {
+			summary += QObject::tr(
+				"\n与分类栅格相交：%1")
+				.arg(
+					result.intersects_target
+					? QObject::tr("是")
+					: QObject::tr("否"));
+		}
+
+		if (!result.warnings.isEmpty()) {
+			summary += QObject::tr(
+				"\n\n警告：\n%1")
+				.arg(
+					result.warnings.join(
+						QStringLiteral("\n")));
+		}
+
+		QMessageBox message_box(parent);
+		message_box.setWindowTitle(title);
+		message_box.setIcon(
+			result.warnings.isEmpty()
+			? QMessageBox::Information
+			: QMessageBox::Warning);
+		message_box.setText(summary);
+		message_box.setDetailedText(
+			QObject::tr(
+				"源 CRS 规范化 WKT：\n%1\n\n"
+				"目标 CRS 规范化 WKT：\n%2")
+			.arg(
+				result.source.normalized_wkt,
+				result.target.normalized_wkt));
+		message_box.setStandardButtons(
+			QMessageBox::Ok |
+			QMessageBox::Cancel);
+		message_box.setDefaultButton(
+			QMessageBox::Ok);
+
+		return message_box.exec() ==
+			QMessageBox::Ok;
 	}
 }  // namespace
 
@@ -619,6 +767,9 @@ LoadClassificationMap(
 	task_state_.classification_map_path =
 		absolute_path;
 
+	task_state_.classification_crs_wkt =
+		raster_info.crs_info.normalized_wkt;
+
 	const QString display_path =
 		QDir::toNativeSeparators(
 			absolute_path);
@@ -857,6 +1008,50 @@ LoadStudyArea(
 		QFileInfo(file_path)
 		.absoluteFilePath();
 
+	const sampling::RasterExtent& raster_extent =
+		raster_reader_->info().extent;
+
+	const sampling::MapExtent target_extent = {
+		raster_extent.min_x,
+		raster_extent.min_y,
+		raster_extent.max_x,
+		raster_extent.max_y,
+	};
+
+	const sampling::CrsValidationResult crs_result =
+		sampling::CrsService::ValidateDataset(
+			absolute_path,
+			raster_reader_->info()
+			.crs_info.normalized_wkt,
+			target_extent,
+			true,
+			QString(),
+			sampling::CrsDatasetType::kVector);
+
+	if (!crs_result.IsUsable()) {
+		ShowStudyAreaError(
+			absolute_path,
+			crs_result.errors.join(
+				QStringLiteral("\n")));
+		return false;
+	}
+
+	if (crs_result.extent_checked &&
+		!crs_result.intersects_target) {
+		ShowStudyAreaError(
+			absolute_path,
+			tr("研究区转换到分类图 CRS 后，"
+				"与分类栅格没有空间相交。"));
+		return false;
+	}
+	if (!is_restoring_state_ &&
+		!ConfirmCrsValidation(
+			this,
+			tr("确认研究区坐标系"),
+			crs_result)) {
+		return false;
+	}
+
 	auto candidate_reader =
 		std::make_unique<
 		sampling::VectorReader>();
@@ -922,6 +1117,12 @@ LoadStudyArea(
 	vector_reader_ =
 		std::move(candidate_reader);
 
+	task_state_.study_area_source_crs_wkt =
+		crs_result.source.normalized_wkt;
+
+	task_state_.study_area_coordinate_crs_wkt =
+		crs_result.target.normalized_wkt;
+
 	ApplyStudyAreaLoadResult(
 		absolute_path,
 		true,
@@ -978,12 +1179,45 @@ HandleImportSamplePoints() {
 	if (file_path.isEmpty()) {
 		return;
 	}
+	QString explicit_source_crs;
+
+	if (QFileInfo(file_path).suffix().compare(
+		QStringLiteral("csv"),
+		Qt::CaseInsensitive) == 0) {
+		bool accepted = false;
+
+		explicit_source_crs =
+			QInputDialog::getText(
+				this,
+				tr("指定 CSV 源坐标系"),
+				tr("CSV 不包含 CRS。请输入源 EPSG 或 WKT，"
+					"例如 EPSG:4326："),
+				QLineEdit::Normal,
+				QString(),
+				&accepted)
+			.trimmed();
+
+		if (!accepted) {
+			return;
+		}
+
+		if (explicit_source_crs.isEmpty()) {
+			QMessageBox::warning(
+				this,
+				tr("缺少 CSV 源坐标系"),
+				tr("禁止把 CSV 默认为分类图坐标系。"
+					"必须明确输入源 EPSG 或 WKT。"));
+			return;
+		}
+	}
 
 	if (!MaybeResolveUnsavedReview()) {
 		return;
 	}
 
-	LoadSamplePoints(file_path);
+	LoadSamplePoints(
+		file_path,
+		explicit_source_crs);
 }
 
 void RemoteSamplingValidator::
@@ -1070,6 +1304,16 @@ HandleExportSamplePoints() {
 	task_state_.sample_path =
 		absolute_path;
 
+	// 新导出的 CSV 中保存的是当前内存坐标，
+	// 因此 CSV 源 CRS 就是当前分类图 CRS。
+	task_state_.sample_source_crs_wkt =
+		raster_reader_->info()
+		.crs_info.normalized_wkt;
+
+	task_state_.sample_coordinate_crs_wkt =
+		raster_reader_->info()
+		.crs_info.normalized_wkt;
+
 	UpdateSampleLayerNode();
 	MarkDirty();
 
@@ -1086,9 +1330,9 @@ HandleExportSamplePoints() {
 		5000);
 }
 
-bool RemoteSamplingValidator::
-LoadSamplePoints(
-	const QString& file_path) {
+bool RemoteSamplingValidator::LoadSamplePoints(
+	const QString& file_path,
+	const QString& explicit_source_crs) {
 	if (raster_reader_ == nullptr ||
 		!raster_reader_->IsOpen()) {
 		ShowSamplePointsError(
@@ -1111,9 +1355,15 @@ LoadSamplePoints(
 		QFileInfo(file_path)
 		.absoluteFilePath();
 
-	// 必须使用临时列表，失败时不能覆盖旧样本。
+	// 必须使用临时状态，失败时不能覆盖旧样本和旧 CRS。
 	QVector<sampling::Sample> next_samples;
 	sampling::OperationResult read_result;
+
+	QString next_sample_source_crs_wkt;
+
+	QString next_sample_coordinate_crs_wkt =
+		raster_reader_->info()
+		.crs_info.normalized_wkt;
 
 	if (QFileInfo(absolute_path)
 		.suffix()
@@ -1128,7 +1378,7 @@ LoadSamplePoints(
 	else {
 		const QString target_projection_wkt =
 			raster_reader_->info()
-			.projection_wkt;
+			.crs_info.normalized_wkt;
 
 		if (target_projection_wkt
 			.trimmed()
@@ -1139,6 +1389,55 @@ LoadSamplePoints(
 					"无法确定样本点的目标坐标系。"));
 			return false;
 		}
+
+		const sampling::RasterExtent& raster_extent =
+			raster_reader_->info().extent;
+
+		const sampling::MapExtent target_extent = {
+			raster_extent.min_x,
+			raster_extent.min_y,
+			raster_extent.max_x,
+			raster_extent.max_y,
+		};
+
+		const sampling::CrsValidationResult
+			crs_validation =
+			sampling::CrsService::ValidateDataset(
+				absolute_path,
+				target_projection_wkt,
+				target_extent,
+				true,
+				QString(),
+				sampling::CrsDatasetType::kVector);
+
+		if (!crs_validation.IsUsable()) {
+			ShowSamplePointsError(
+				absolute_path,
+				crs_validation.errors.join(
+					QStringLiteral("\n")));
+			return false;
+		}
+
+		if (crs_validation.extent_checked &&
+			!crs_validation.intersects_target) {
+			ShowSamplePointsError(
+				absolute_path,
+				tr("样本图层转换到分类图 CRS 后，"
+					"与分类栅格没有空间相交。"));
+			return false;
+		}
+		if (!is_restoring_state_ &&
+			!ConfirmCrsValidation(
+				this,
+				tr("确认样本点坐标系"),
+				crs_validation)) {
+			return false;
+		}
+		next_sample_source_crs_wkt =
+			crs_validation.source.normalized_wkt;
+
+		next_sample_coordinate_crs_wkt =
+			crs_validation.target.normalized_wkt;
 
 		sampling::VectorReader sample_reader;
 
@@ -1158,6 +1457,89 @@ LoadSamplePoints(
 
 	QString sample_validation_error;
 
+	const QString target_crs =
+		raster_reader_->info()
+		.crs_info.normalized_wkt;
+
+	QString source_crs =
+		explicit_source_crs.trimmed();
+
+	if (QFileInfo(absolute_path).suffix().compare(
+		QStringLiteral("csv"),
+		Qt::CaseInsensitive) == 0) {
+		if (source_crs.isEmpty()) {
+			source_crs =
+				task_state_.sample_source_crs_wkt;
+		}
+
+		if (source_crs.isEmpty()) {
+			ShowSamplePointsError(
+				absolute_path,
+				tr("CSV 缺少明确的源 CRS，禁止按分类图 CRS 解释。"));
+			return false;
+		}
+
+		const sampling::CrsValidationResult validation =
+			sampling::CrsService::Compare(
+				source_crs,
+				target_crs);
+
+		if (!validation.IsUsable()) {
+			ShowSamplePointsError(
+				absolute_path,
+				validation.errors.join(
+					QStringLiteral("\n")));
+			return false;
+		}
+
+		if (!is_restoring_state_ &&
+			!ConfirmCrsValidation(
+				this,
+				tr("确认 CSV 样本坐标系"),
+				validation)) {
+			return false;
+		}
+
+		QVector<QPointF> points;
+		points.reserve(next_samples.size());
+
+		for (const sampling::Sample& sample :
+			next_samples) {
+			points.append(
+				QPointF(sample.x, sample.y));
+		}
+
+		const sampling::OperationResult
+			transform_result =
+			sampling::CrsService::TransformPoints(
+				validation.source.normalized_wkt,
+				validation.target.normalized_wkt,
+				&points);
+
+		if (!transform_result.ok) {
+			ShowSamplePointsError(
+				absolute_path,
+				transform_result.message);
+			return false;
+		}
+
+		for (int index = 0;
+			index < next_samples.size();
+			++index) {
+			next_samples[index].x =
+				points[index].x();
+
+			next_samples[index].y =
+				points[index].y();
+		}
+
+		next_sample_source_crs_wkt =
+			validation.source.normalized_wkt;
+
+		next_sample_coordinate_crs_wkt =
+			validation.target.normalized_wkt;
+	}
+
 	if (!ValidateImportedSamples(
 		next_samples,
 		&sample_validation_error)) {
@@ -1168,6 +1550,51 @@ LoadSamplePoints(
 		return false;
 	}
 
+	const sampling::RasterExtent& raster_extent =
+		raster_reader_->info().extent;
+
+	int outside_raster_count = 0;
+	int outside_study_area_count = 0;
+
+	for (const sampling::Sample& sample :
+		next_samples) {
+		const bool inside_raster =
+			sample.x >= raster_extent.min_x &&
+			sample.x <= raster_extent.max_x &&
+			sample.y >= raster_extent.min_y &&
+			sample.y <= raster_extent.max_y;
+
+		if (!inside_raster) {
+			++outside_raster_count;
+			continue;
+		}
+
+		if (vector_reader_ != nullptr &&
+			vector_reader_->IsOpen() &&
+			!vector_reader_->Contains(
+				sample.x,
+				sample.y)) {
+			++outside_study_area_count;
+		}
+	}
+
+	if (outside_raster_count > 0) {
+		ShowSamplePointsError(
+			absolute_path,
+			tr("转换后有 %1 个样本位于分类栅格范围外，"
+				"为避免坐标系或轴顺序错误，本次导入已取消。")
+			.arg(outside_raster_count));
+		return false;
+	}
+
+	if (outside_study_area_count > 0) {
+		ShowSamplePointsError(
+			absolute_path,
+			tr("转换后有 %1 个样本位于当前研究区外，"
+				"本次导入已取消。")
+			.arg(outside_study_area_count));
+		return false;
+	}
 	const bool has_previous_results =
 		!task_state_.samples.isEmpty() ||
 		!task_state_.review_records.isEmpty() ||
@@ -1194,6 +1621,12 @@ LoadSamplePoints(
 
 	task_state_.sample_path =
 		absolute_path;
+
+	task_state_.sample_source_crs_wkt =
+		next_sample_source_crs_wkt;
+
+	task_state_.sample_coordinate_crs_wkt =
+		next_sample_coordinate_crs_wkt;
 
 	task_state_.samples =
 		std::move(next_samples);
@@ -1238,6 +1671,399 @@ LoadSamplePoints(
 
 	MarkDirty();
 	return true;
+}
+
+void RemoteSamplingValidator::
+HandleConvertVectorFile() {
+	if (is_batch_running_) {
+		QMessageBox::information(
+			this,
+			tr("批处理正在运行"),
+			tr("请等待批处理结束后再转换矢量文件。"));
+		return;
+	}
+
+	const QString source_path =
+		QFileDialog::getOpenFileName(
+			this,
+			tr("选择需要转换的矢量文件"),
+			QString(),
+			tr("矢量文件 "
+				"(*.shp *.geojson *.json *.gpkg);;"
+				"ESRI Shapefile (*.shp);;"
+				"GeoJSON (*.geojson *.json);;"
+				"GeoPackage (*.gpkg);;"
+				"所有文件 (*.*)"));
+
+	if (source_path.isEmpty()) {
+		return;
+	}
+
+	QString default_target_crs =
+		QStringLiteral("EPSG:4326");
+
+	if (raster_reader_ != nullptr &&
+		raster_reader_->IsOpen() &&
+		!raster_reader_->info()
+		.crs_info.normalized_wkt.isEmpty()) {
+		default_target_crs =
+			raster_reader_->info()
+			.crs_info.normalized_wkt;
+	}
+
+	bool accepted = false;
+
+	const QString target_crs =
+		QInputDialog::getText(
+			this,
+			tr("指定目标坐标系"),
+			tr("请输入目标 EPSG 或 WKT，"
+				"例如 EPSG:4326、EPSG:3857："),
+			QLineEdit::Normal,
+			default_target_crs,
+			&accepted)
+		.trimmed();
+
+	if (!accepted) {
+		return;
+	}
+
+	if (target_crs.isEmpty()) {
+		QMessageBox::warning(
+			this,
+			tr("缺少目标坐标系"),
+			tr("必须明确指定目标 EPSG 或 WKT。"));
+		return;
+	}
+
+	const sampling::MapExtent empty_extent;
+
+	const sampling::CrsValidationResult
+		crs_validation =
+		sampling::CrsService::ValidateDataset(
+			source_path,
+			target_crs,
+			empty_extent,
+			false,
+			QString(),
+			sampling::CrsDatasetType::kVector);
+
+	if (!crs_validation.IsUsable()) {
+		QMessageBox::warning(
+			this,
+			tr("矢量 CRS 校验失败"),
+			crs_validation.errors.join(
+				QStringLiteral("\n")));
+		return;
+	}
+
+	if (!ConfirmCrsValidation(
+		this,
+		tr("确认矢量坐标转换"),
+		crs_validation,
+		false)) {
+		return;
+	}
+
+	QString selected_filter;
+
+	QString output_path =
+		QFileDialog::getSaveFileName(
+			this,
+			tr("保存转换后的矢量文件"),
+			QDir(
+				QFileInfo(source_path)
+				.absolutePath())
+			.filePath(
+				QFileInfo(source_path)
+				.completeBaseName() +
+				QStringLiteral("_converted.gpkg")),
+			tr("GeoPackage (*.gpkg);;"
+				"ESRI Shapefile (*.shp);;"
+				"GeoJSON (*.geojson *.json)"),
+			&selected_filter);
+
+	if (output_path.isEmpty()) {
+		return;
+	}
+
+	if (QFileInfo(output_path).suffix().isEmpty()) {
+		if (selected_filter.contains(
+			QStringLiteral("Shapefile"))) {
+			output_path += QStringLiteral(".shp");
+		}
+		else if (selected_filter.contains(
+			QStringLiteral("GeoJSON"))) {
+			output_path += QStringLiteral(".geojson");
+		}
+		else {
+			output_path += QStringLiteral(".gpkg");
+		}
+	}
+
+	AppendLog(
+		tr("[坐标转换][矢量] 开始；源=%1；输出=%2")
+		.arg(
+			QDir::toNativeSeparators(
+				source_path),
+			QDir::toNativeSeparators(
+				output_path)));
+
+	statusBar()->showMessage(
+		tr("正在转换矢量坐标系……"));
+
+	const sampling::OperationResult result =
+		sampling::CrsService::ConvertVectorFile(
+			source_path,
+			output_path,
+			target_crs);
+
+	if (!result.ok) {
+		AppendLog(
+			tr("[坐标转换][矢量][错误] %1")
+			.arg(result.message));
+
+		QMessageBox::warning(
+			this,
+			tr("矢量坐标转换失败"),
+			result.message);
+
+		statusBar()->showMessage(
+			tr("矢量坐标转换失败"),
+			5000);
+		return;
+	}
+
+	AppendLog(
+		tr("[坐标转换][矢量] %1")
+		.arg(result.message));
+
+	QMessageBox::information(
+		this,
+		tr("矢量坐标转换完成"),
+		result.message);
+
+	statusBar()->showMessage(
+		tr("矢量坐标转换完成"),
+		5000);
+}
+
+void RemoteSamplingValidator::
+HandleConvertRasterFile() {
+	if (is_batch_running_) {
+		QMessageBox::information(
+			this,
+			tr("批处理正在运行"),
+			tr("请等待批处理结束后再转换栅格文件。"));
+		return;
+	}
+
+	const QString source_path =
+		QFileDialog::getOpenFileName(
+			this,
+			tr("选择需要转换的栅格文件"),
+			QString(),
+			tr("栅格文件 (*.tif *.tiff);;"
+				"所有 GDAL 栅格文件 (*.*)"));
+
+	if (source_path.isEmpty()) {
+		return;
+	}
+
+	QString default_target_crs =
+		QStringLiteral("EPSG:4326");
+
+	if (raster_reader_ != nullptr &&
+		raster_reader_->IsOpen() &&
+		!raster_reader_->info()
+		.crs_info.normalized_wkt.isEmpty()) {
+		default_target_crs =
+			raster_reader_->info()
+			.crs_info.normalized_wkt;
+	}
+
+	bool accepted = false;
+
+	const QString target_crs =
+		QInputDialog::getText(
+			this,
+			tr("指定目标坐标系"),
+			tr("请输入目标 EPSG 或 WKT，"
+				"例如 EPSG:4326、EPSG:3857："),
+			QLineEdit::Normal,
+			default_target_crs,
+			&accepted)
+		.trimmed();
+
+	if (!accepted) {
+		return;
+	}
+
+	if (target_crs.isEmpty()) {
+		QMessageBox::warning(
+			this,
+			tr("缺少目标坐标系"),
+			tr("必须明确指定目标 EPSG 或 WKT。"));
+		return;
+	}
+
+	const sampling::MapExtent empty_extent;
+
+	const sampling::CrsValidationResult
+		crs_validation =
+		sampling::CrsService::ValidateDataset(
+			source_path,
+			target_crs,
+			empty_extent,
+			false,
+			QString(),
+			sampling::CrsDatasetType::kRaster);
+
+	if (!crs_validation.IsUsable()) {
+		QMessageBox::warning(
+			this,
+			tr("栅格 CRS 校验失败"),
+			crs_validation.errors.join(
+				QStringLiteral("\n")));
+		return;
+	}
+
+	if (!ConfirmCrsValidation(
+		this,
+		tr("确认栅格坐标转换"),
+		crs_validation,
+		false)) {
+		return;
+	}
+
+	const QStringList content_choices = {
+		tr("分类栅格"),
+		tr("连续影像"),
+	};
+
+	const QString content_choice =
+		QInputDialog::getItem(
+			this,
+			tr("选择栅格内容类型"),
+			tr("分类栅格只能使用最近邻重采样："),
+			content_choices,
+			0,
+			false,
+			&accepted);
+
+	if (!accepted) {
+		return;
+	}
+
+	const sampling::RasterContentType content_type =
+		content_choice == tr("分类栅格")
+		? sampling::RasterContentType::kClassification
+		: sampling::RasterContentType::kContinuous;
+
+	sampling::RasterResampling resampling =
+		sampling::RasterResampling::kNearest;
+
+	if (content_type ==
+		sampling::RasterContentType::kContinuous) {
+		const QStringList resampling_choices = {
+			tr("最近邻"),
+			tr("双线性"),
+			tr("三次卷积"),
+		};
+
+		const QString resampling_choice =
+			QInputDialog::getItem(
+				this,
+				tr("选择重采样方法"),
+				tr("请选择连续影像的重采样方法："),
+				resampling_choices,
+				1,
+				false,
+				&accepted);
+
+		if (!accepted) {
+			return;
+		}
+
+		if (resampling_choice == tr("双线性")) {
+			resampling =
+				sampling::RasterResampling::kBilinear;
+		}
+		else if (
+			resampling_choice == tr("三次卷积")) {
+			resampling =
+				sampling::RasterResampling::kCubic;
+		}
+	}
+
+	QString output_path =
+		QFileDialog::getSaveFileName(
+			this,
+			tr("保存转换后的栅格文件"),
+			QDir(
+				QFileInfo(source_path)
+				.absolutePath())
+			.filePath(
+				QFileInfo(source_path)
+				.completeBaseName() +
+				QStringLiteral("_converted.tif")),
+			tr("GeoTIFF (*.tif *.tiff)"));
+
+	if (output_path.isEmpty()) {
+		return;
+	}
+
+	if (QFileInfo(output_path).suffix().isEmpty()) {
+		output_path += QStringLiteral(".tif");
+	}
+
+	AppendLog(
+		tr("[坐标转换][栅格] 开始；源=%1；输出=%2")
+		.arg(
+			QDir::toNativeSeparators(
+				source_path),
+			QDir::toNativeSeparators(
+				output_path)));
+
+	statusBar()->showMessage(
+		tr("正在转换栅格坐标系……"));
+
+	const sampling::OperationResult result =
+		sampling::CrsService::ConvertRasterFile(
+			source_path,
+			output_path,
+			target_crs,
+			content_type,
+			resampling);
+
+	if (!result.ok) {
+		AppendLog(
+			tr("[坐标转换][栅格][错误] %1")
+			.arg(result.message));
+
+		QMessageBox::warning(
+			this,
+			tr("栅格坐标转换失败"),
+			result.message);
+
+		statusBar()->showMessage(
+			tr("栅格坐标转换失败"),
+			5000);
+		return;
+	}
+
+	AppendLog(
+		tr("[坐标转换][栅格] %1")
+		.arg(result.message));
+
+	QMessageBox::information(
+		this,
+		tr("栅格坐标转换完成"),
+		result.message);
+
+	statusBar()->showMessage(
+		tr("栅格坐标转换完成"),
+		5000);
 }
 
 void RemoteSamplingValidator::

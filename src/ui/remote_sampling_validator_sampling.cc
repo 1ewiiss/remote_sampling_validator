@@ -3171,6 +3171,17 @@ HandleGenerateSamples() {
 
 	// 从这里开始才提交新状态。
 	task_state_.sample_path.clear();
+
+	const QString classification_crs_wkt =
+		raster_reader_->info()
+		.crs_info.normalized_wkt;
+
+	// 新生成样本直接位于当前分类图坐标空间。
+	task_state_.sample_source_crs_wkt =
+		classification_crs_wkt;
+	task_state_.sample_coordinate_crs_wkt =
+		classification_crs_wkt;
+
 	task_state_.samples =
 		std::move(next_samples);
 

@@ -351,7 +351,7 @@ namespace remote_sampling_validator_internal {
 	}
 
 	constexpr int kMinimumTaskFileVersion = 1;
-	constexpr int kCurrentTaskFileVersion = 4;
+	constexpr int kCurrentTaskFileVersion = 5;
 
 	const QString kTaskFileFormat =
 		QStringLiteral(
@@ -2042,7 +2042,27 @@ namespace remote_sampling_validator_internal {
 		paths.insert(
 			QStringLiteral("report"),
 			state.report_path);
+		QJsonObject crs;
 
+		crs.insert(
+			QStringLiteral("classification"),
+			state.classification_crs_wkt);
+
+		crs.insert(
+			QStringLiteral("study_area_source"),
+			state.study_area_source_crs_wkt);
+
+		crs.insert(
+			QStringLiteral("study_area_coordinates"),
+			state.study_area_coordinate_crs_wkt);
+
+		crs.insert(
+			QStringLiteral("sample_source"),
+			state.sample_source_crs_wkt);
+
+		crs.insert(
+			QStringLiteral("sample_coordinates"),
+			state.sample_coordinate_crs_wkt);
 		QJsonObject layer_visibility;
 		layer_visibility.insert(
 			QStringLiteral("classification_map"),
@@ -2115,6 +2135,9 @@ namespace remote_sampling_validator_internal {
 				AccuracyReportToJson(
 					state.accuracy_report))
 			: QJsonValue(QJsonValue::Null));
+		root.insert(
+			QStringLiteral("crs"),
+			crs);
 
 		return root;
 	}
@@ -2291,7 +2314,45 @@ namespace remote_sampling_validator_internal {
 				return false;
 			}
 		}
+		if (task_file_version >= 5) {
+			const QJsonValue crs_value =
+				root.value(
+					QStringLiteral("crs"));
 
+			if (!crs_value.isObject()) {
+				SetTaskParseError(
+					error_message,
+					QStringLiteral(
+						"第 5 版工程缺少 crs 对象。"));
+				return false;
+			}
+
+			const QJsonObject crs =
+				crs_value.toObject();
+
+			if (!read_string(
+				crs,
+				QStringLiteral("classification"),
+				&next_state.classification_crs_wkt) ||
+				!read_string(
+					crs,
+					QStringLiteral("study_area_source"),
+					&next_state.study_area_source_crs_wkt) ||
+				!read_string(
+					crs,
+					QStringLiteral("study_area_coordinates"),
+					&next_state.study_area_coordinate_crs_wkt) ||
+				!read_string(
+					crs,
+					QStringLiteral("sample_source"),
+					&next_state.sample_source_crs_wkt) ||
+				!read_string(
+					crs,
+					QStringLiteral("sample_coordinates"),
+					&next_state.sample_coordinate_crs_wkt)) {
+				return false;
+			}
+		}
 		if (!read_string(
 			paths,
 			QStringLiteral(
@@ -2542,6 +2603,43 @@ namespace remote_sampling_validator_internal {
 						return false;
 					}
 				}
+			}
+		}
+		if (task_file_version >= 5) {
+			if (!next_state.classification_map_path.isEmpty() &&
+				next_state.classification_crs_wkt
+				.trimmed().isEmpty()) {
+				SetTaskParseError(
+					error_message,
+					QStringLiteral(
+						"第 5 版工程包含分类图，"
+						"但没有保存分类图 CRS。"));
+				return false;
+			}
+
+			if (!next_state.study_area_path.isEmpty() &&
+				(next_state.study_area_source_crs_wkt
+					.trimmed().isEmpty() ||
+					next_state.study_area_coordinate_crs_wkt
+					.trimmed().isEmpty())) {
+				SetTaskParseError(
+					error_message,
+					QStringLiteral(
+						"第 5 版工程的研究区 CRS 状态不完整。"));
+				return false;
+			}
+
+			if (!next_state.samples.isEmpty() &&
+				(next_state.sample_source_crs_wkt
+					.trimmed().isEmpty() ||
+					next_state.sample_coordinate_crs_wkt
+					.trimmed().isEmpty())) {
+				SetTaskParseError(
+					error_message,
+					QStringLiteral(
+						"第 5 版工程包含样本，"
+						"但样本源 CRS 或当前坐标 CRS 不完整。"));
+				return false;
 			}
 		}
 		*output = std::move(next_state);

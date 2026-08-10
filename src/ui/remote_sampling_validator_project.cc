@@ -5,6 +5,7 @@
 #include "src/core/project_file.h"
 #include "src/core/raster_reader.h"
 #include "src/core/vector_reader.h"
+#include "src/core/crs_service.h"
 
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonObject>
@@ -670,6 +671,73 @@ ValidateTaskReferences(
                     .message));
             return false;
         }
+        const QString actual_classification_crs =
+            test_raster_reader->info()
+            .crs_info.normalized_wkt;
+
+        const auto require_same_crs =
+            [&actual_classification_crs, error_message](
+                const QString& saved_crs,
+                const QString& label) {
+                    if (saved_crs.trimmed().isEmpty()) {
+                        // 兼容第 1～4 版工程文件。
+                        return true;
+                    }
+
+                    const sampling::CrsValidationResult comparison =
+                        sampling::CrsService::Compare(
+                            saved_crs,
+                            actual_classification_crs);
+
+                    if (!comparison.IsUsable() ||
+                        !comparison.is_same) {
+                        SetTaskParseError(
+                            error_message,
+                            QStringLiteral(
+                                "%1 与磁盘中当前分类图 CRS 不一致。"
+                                "为避免按错误坐标恢复样本，本次打开已取消。")
+                            .arg(label));
+                        return false;
+                    }
+
+                    return true;
+            };
+
+        if (!require_same_crs(
+            state.classification_crs_wkt,
+            tr("工程保存的分类图 CRS")) ||
+            !require_same_crs(
+                state.study_area_coordinate_crs_wkt,
+                tr("工程保存的研究区坐标 CRS")) ||
+            (!state.samples.isEmpty() &&
+                !require_same_crs(
+                    state.sample_coordinate_crs_wkt,
+                    tr("工程保存的样本坐标 CRS")))) {
+            return false;
+        }
+        const sampling::RasterExtent& raster_extent =
+            test_raster_reader->info().extent;
+
+        for (const sampling::Sample& sample :
+            state.samples) {
+            const bool inside_raster =
+                std::isfinite(sample.x) &&
+                std::isfinite(sample.y) &&
+                sample.x >= raster_extent.min_x &&
+                sample.x <= raster_extent.max_x &&
+                sample.y >= raster_extent.min_y &&
+                sample.y <= raster_extent.max_y;
+
+            if (!inside_raster) {
+                SetTaskParseError(
+                    error_message,
+                    tr("工程样本 %1 不在当前分类栅格范围内。"
+                        "分类图可能已被外部替换，"
+                        "本次打开已取消。")
+                    .arg(sample.sample_id));
+                return false;
+            }
+        }
     }
     //临时test_samples
     if (!state.study_area_path.isEmpty()) {
@@ -693,6 +761,20 @@ ValidateTaskReferences(
                     vector_result
                     .message));
             return false;
+        }
+        for (const sampling::Sample& sample :
+            state.samples) {
+            if (!test_vector_reader->Contains(
+                sample.x,
+                sample.y)) {
+                SetTaskParseError(
+                    error_message,
+                    tr("工程样本 %1 不在磁盘中的当前研究区内。"
+                        "研究区文件可能已被外部替换，"
+                        "本次打开已取消。")
+                    .arg(sample.sample_id));
+                return false;
+            }
         }
     }
 
@@ -914,6 +996,9 @@ void RemoteSamplingValidator::
 ClearSamplesAndReport(
     const QString& reason) {
     task_state_.sample_path.clear();
+    task_state_.sample_source_crs_wkt.clear();
+    task_state_.sample_coordinate_crs_wkt.clear();
+
     task_state_.samples.clear();
     task_state_.review_records.clear();
     task_state_.sample_layer_visible = true;
@@ -967,6 +1052,8 @@ ClearStudyAreaAndDependentState(
     vector_reader_.reset();
 
     task_state_.study_area_path.clear();
+    task_state_.study_area_source_crs_wkt.clear();
+    task_state_.study_area_coordinate_crs_wkt.clear();
     task_state_.study_area_layer_visible = true;
 
     if (map_canvas_ != nullptr) {

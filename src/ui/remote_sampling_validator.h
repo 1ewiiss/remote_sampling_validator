@@ -64,6 +64,11 @@ struct ValidationTaskState {
 	QString study_area_path;
 	QString sample_path;
 	QString report_path;
+	QString classification_crs_wkt;
+	QString study_area_source_crs_wkt;
+	QString study_area_coordinate_crs_wkt;
+	QString sample_source_crs_wkt;
+	QString sample_coordinate_crs_wkt;
 
 	// 四种抽样方法各自的界面状态。
 	SamplingDesignState sampling_design;
@@ -173,7 +178,9 @@ private:
 		const QString& file_path);
 
 	bool LoadSamplePoints(
-		const QString& file_path);
+		const QString& file_path,
+		const QString& explicit_source_crs =
+		QString());
 	void RefreshTaskHomePage();
 
 	void SetMetadataTreeEmptyState(
@@ -194,6 +201,8 @@ private:
 	void HandleAddStudyArea();
 	void HandleImportSamplePoints();
 	void HandleExportSamplePoints();
+	void HandleConvertVectorFile();
+	void HandleConvertRasterFile();
 	void HandleStudyAreaLoadRequested(
 		const QString& file_path);
 	void CheckCoreEnvironment();
@@ -388,6 +397,8 @@ private:
 	QAction* add_study_area_action_ = nullptr;
 	QAction* import_sample_points_action_ = nullptr;
 	QAction* export_sample_points_action_ = nullptr;
+	QAction* convert_vector_file_action_ = nullptr;
+	QAction* convert_raster_file_action_ = nullptr;
 	QAction* zoom_in_action_ = nullptr;
 	QAction* zoom_out_action_ = nullptr;
 	QAction* pan_action_ = nullptr;

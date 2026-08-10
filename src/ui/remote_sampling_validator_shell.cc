@@ -363,6 +363,16 @@ void RemoteSamplingValidator::CreateActions() {
 			tr("导出样本 CSV"));
 	export_sample_points_action_->setEnabled(false);
 
+	convert_vector_file_action_ =
+		create_action(
+			"action_convert_vector_file",
+			tr("转换矢量坐标系"));
+
+	convert_raster_file_action_ =
+		create_action(
+			"action_convert_raster_file",
+			tr("转换栅格坐标系"));
+
 	zoom_in_action_ =
 		create_action(
 			"action_zoom_in",
@@ -524,6 +534,19 @@ void RemoteSamplingValidator::CreateActions() {
 		this,
 		&RemoteSamplingValidator::
 		HandleExportSamplePoints);
+	connect(
+		convert_vector_file_action_,
+		&QAction::triggered,
+		this,
+		&RemoteSamplingValidator::
+		HandleConvertVectorFile);
+
+	connect(
+		convert_raster_file_action_,
+		&QAction::triggered,
+		this,
+		&RemoteSamplingValidator::
+		HandleConvertRasterFile);
 	connect(about_action_, &QAction::triggered,
 		this, &RemoteSamplingValidator::ShowAboutDialog);
 }
@@ -1261,6 +1284,9 @@ void RemoteSamplingValidator::CreateMenus() {
 	data_menu->addAction(import_sample_points_action_);
 	data_menu->addSeparator();
 	data_menu->addAction(export_sample_points_action_);
+	data_menu->addSeparator();
+	data_menu->addAction(convert_vector_file_action_);
+	data_menu->addAction(convert_raster_file_action_);
 
 	auto* view_menu = menuBar()->addMenu(tr("视图(&V)"));
 	view_menu->setObjectName("view_menu");
