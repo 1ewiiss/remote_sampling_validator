@@ -1,11 +1,16 @@
 #include "data_service.h"
 
+#include <cmath>
 #include <utility>
 
 #include "accuracy_calculator.h"
+#include "crs_service.h"
 #include "report_exporter.h"
 #include "sample_io.h"
 #include "strata_layer.h"
+
+#include <QPointF>
+#include <QSet>
 
 namespace sampling {
 namespace {
@@ -41,6 +46,42 @@ bool IsKnownReviewStatus(ReviewStatus review_status) {
             return true;
     }
     return false;
+}
+
+OperationResult ValidateImportedSamples(
+    const QVector<Sample>& samples) {
+    QSet<int> sample_ids;
+    for (int index = 0; index < samples.size(); ++index) {
+        const Sample& sample = samples[index];
+        if (sample.sample_id <= 0) {
+            return OperationResult::Fail(
+                QString("Sample row %1 has a non-positive ID")
+                .arg(index + 1));
+        }
+        if (sample_ids.contains(sample.sample_id)) {
+            return OperationResult::Fail(
+                QString("Sample row %1 has duplicate ID %2")
+                .arg(index + 1)
+                .arg(sample.sample_id));
+        }
+        if (!std::isfinite(sample.x) ||
+            !std::isfinite(sample.y)) {
+            return OperationResult::Fail(
+                QString("Sample row %1 has non-finite coordinates")
+                .arg(index + 1));
+        }
+        sample_ids.insert(sample.sample_id);
+    }
+    return OperationResult::Ok();
+}
+
+bool IsValidExtent(const MapExtent& extent) {
+    return std::isfinite(extent.min_x) &&
+        std::isfinite(extent.min_y) &&
+        std::isfinite(extent.max_x) &&
+        std::isfinite(extent.max_y) &&
+        extent.min_x <= extent.max_x &&
+        extent.min_y <= extent.max_y;
 }
 
 }  // namespace
@@ -97,18 +138,74 @@ OperationResult DataService::LoadStudyArea(
     return OperationResult::Ok("Study area loaded and transformed successfully");
 }
 
-OperationResult DataService::ImportSamples(const QString& file_path) {
+OperationResult DataService::ImportSamples(
+    const SampleImportRequest& request) {
     QVector<Sample> samples;
-    const OperationResult result = SampleIo::ImportCsv(file_path, &samples);
+    OperationResult result =
+        SampleIo::ImportCsv(request.file_path, &samples);
     if (!result.ok) {
         return result;
     }
-    project_.sample_path = file_path;
+
+    result = ValidateImportedSamples(samples);
+    if (!result.ok) {
+        return result;
+    }
+
+    const QString source_crs = request.source_crs.trimmed();
+    const QString target_crs = request.target_crs.trimmed();
+    if (source_crs.isEmpty() != target_crs.isEmpty()) {
+        return OperationResult::Fail(
+            "Sample source and target CRS must be provided together");
+    }
+
+    if (!source_crs.isEmpty()) {
+        QVector<QPointF> points;
+        points.reserve(samples.size());
+        for (const Sample& sample : samples) {
+            points.append(QPointF(sample.x, sample.y));
+        }
+        result = CrsService::TransformPoints(
+            source_crs, target_crs, &points);
+        if (!result.ok) {
+            return result;
+        }
+        for (int index = 0; index < samples.size(); ++index) {
+            samples[index].x = points[index].x();
+            samples[index].y = points[index].y();
+        }
+    }
+
+    if (request.has_target_extent) {
+        if (!IsValidExtent(request.target_extent)) {
+            return OperationResult::Fail(
+                "Sample target extent is invalid");
+        }
+        for (int index = 0; index < samples.size(); ++index) {
+            const Sample& sample = samples[index];
+            if (sample.x < request.target_extent.min_x ||
+                sample.x > request.target_extent.max_x ||
+                sample.y < request.target_extent.min_y ||
+                sample.y > request.target_extent.max_y) {
+                return OperationResult::Fail(
+                    QString("Sample row %1 is outside the target extent")
+                    .arg(index + 1));
+            }
+        }
+    }
+
+    project_.sample_path = request.file_path;
     project_.report_path.clear();
     project_.sampling_method = SamplingMethod::kUnknown;
     project_.sampling_parameters = QJsonObject();
     project_.samples = std::move(samples);
     return OperationResult::Ok("Samples imported successfully");
+}
+
+OperationResult DataService::ImportSamples(const QString& file_path) {
+    SampleImportRequest request;
+    request.file_path = file_path;
+    return ImportSamples(request);
 }
 
 OperationResult DataService::ExportSamples(const QString& file_path) {

@@ -13,8 +13,9 @@ ClusterSampling::ClusterSampling(
     const RasterReader* raster_reader,
     const VectorReader* roi_reader,
     const ClusterLayer* cluster_layer,
-    const ClusterSamplingParameters& parameters)
-    : SamplingEngine(raster_reader, roi_reader),
+    const ClusterSamplingParameters& parameters,
+    const std::function<bool()>& cancellation)
+    : SamplingEngine(raster_reader, roi_reader, cancellation),
       cluster_layer_(cluster_layer),
       parameters_(parameters) {}
 
@@ -40,6 +41,9 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
 
     QStringList available_ids;
     for (const QString& cluster_id : cluster_layer_->ClusterIds()) {
+        if (IsCancellationRequested()) {
+            return OperationResult::Fail("Sampling cancelled");
+        }
         if (cluster_layer_->Intersects(cluster_id, roi_reader_)) {
             available_ids.push_back(cluster_id);
         }
@@ -71,6 +75,9 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
         parameters_.cluster_count * parameters_.samples_per_cluster);
     int selected_cluster_count = 0;
     for (const QString& cluster_id : available_ids) {
+        if (IsCancellationRequested()) {
+            return OperationResult::Fail("Sampling cancelled");
+        }
         if (selected_cluster_count == parameters_.cluster_count) {
             break;
         }
@@ -98,6 +105,9 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
              attempt < maximum_attempts
              && cluster_sample_count < parameters_.samples_per_cluster;
              ++attempt) {
+            if ((attempt & 255) == 0 && IsCancellationRequested()) {
+                return OperationResult::Fail("Sampling cancelled");
+            }
             const double x = x_distribution(random_engine);
             const double y = y_distribution(random_engine);
             if (!cluster_layer_->Contains(cluster_id, x, y)

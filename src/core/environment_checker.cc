@@ -3,7 +3,6 @@
 #include <cmath>
 
 #include <gdal_priv.h>
-#include <ogr_api.h>
 #include <proj.h>
 
 #include <QCoreApplication>
@@ -11,6 +10,8 @@
 #include <QFileInfo>
 #include <QLibraryInfo>
 #include <QStringList>
+
+#include "gdal_runtime.h"
 
 namespace sampling {
 namespace {
@@ -24,7 +25,8 @@ QString FindDataPath(
     const char* environment_name,
     const char* legacy_environment_name,
     const QString& directory_name,
-    const QString& marker_file_name) {
+    const QString& marker_file_name,
+    const QString& executable_directory) {
     QStringList candidates;
 
     const char* configured_path =
@@ -41,16 +43,20 @@ QString FindDataPath(
                 qgetenv(legacy_environment_name)));
     }
 
-    const QString application_directory =
-        QCoreApplication::applicationDirPath();
-    if (!application_directory.isEmpty()) {
-        const QDir directory(application_directory);
+    if (!executable_directory.isEmpty()) {
+        const QDir directory(executable_directory);
         candidates.append(directory.filePath(directory_name));
         candidates.append(
             directory.filePath("share/" + directory_name));
         candidates.append(
             directory.filePath("../share/" + directory_name));
     }
+
+    const QDir current_directory = QDir::current();
+    candidates.append(
+        current_directory.filePath(
+            "vcpkg_installed/x64-windows-v142/share/" +
+            directory_name));
 
     const QString vcpkg_installed_directory =
         QString::fromLocal8Bit(qgetenv("VCPKG_INSTALLED_DIR"));
@@ -90,26 +96,31 @@ QString FindDataPath(
     return {};
 }
 
-QString FindProjDataPath() {
-    return FindDataPath(
-        "PROJ_DATA",
-        "PROJ_DATA",
-        "PROJ_LIB",
-        QStringLiteral("proj"),
-        QStringLiteral("proj.db"));
+QString DefaultProjDataPath() {
+    PJ_CONTEXT* context = proj_context_create();
+    if (context == nullptr) {
+        return {};
+    }
+    const char* database_path =
+        proj_context_get_database_path(context);
+    const QString directory = database_path == nullptr
+        ? QString()
+        : QFileInfo(QString::fromUtf8(database_path)).absolutePath();
+    proj_context_destroy(context);
+    return directory;
 }
 
-QString FindGdalDataPath() {
-    return FindDataPath(
-        "GDAL_DATA",
-        "GDAL_DATA",
-        nullptr,
-        QStringLiteral("gdal"),
-        QStringLiteral("gdalvrt.xsd"));
+QString DefaultGdalDataPath() {
+    const char* marker_path =
+        CPLFindFile("gdal", "gdalvrt.xsd");
+    return marker_path == nullptr
+        ? QString()
+        : QFileInfo(QString::fromUtf8(marker_path)).absolutePath();
 }
 
-bool CanTransformWithProj(QString* error_message) {
-    const QString proj_data_path = FindProjDataPath();
+bool CanTransformWithProj(
+    const QString& proj_data_path,
+    QString* error_message) {
     QByteArray encoded_proj_data_path;
     if (!proj_data_path.isEmpty()) {
         encoded_proj_data_path = proj_data_path.toUtf8();
@@ -162,17 +173,30 @@ bool CanTransformWithProj(QString* error_message) {
 }  // namespace
 
 EnvironmentCheckResult EnvironmentChecker::Run() {
-    const QString gdal_data_path = FindGdalDataPath();
-    if (!gdal_data_path.isEmpty()) {
-        const QByteArray encoded_gdal_data_path =
-            gdal_data_path.toUtf8();
-        CPLSetConfigOption(
-            "GDAL_DATA",
-            encoded_gdal_data_path.constData());
+    GisDataDirectories directories;
+    const OperationResult resolve_result =
+        ResolveDataDirectories(
+            QCoreApplication::applicationDirPath(),
+            &directories);
+    if (!resolve_result.ok) {
+        return {false, resolve_result.message};
     }
 
-    GDALAllRegister();
-    OGRRegisterAll();
+    const QByteArray encoded_gdal_data_path =
+        directories.gdal_data.toUtf8();
+    const QByteArray encoded_proj_data_path =
+        directories.proj_data.toUtf8();
+    CPLSetConfigOption(
+        "GDAL_DATA",
+        encoded_gdal_data_path.constData());
+    CPLSetConfigOption(
+        "PROJ_DATA",
+        encoded_proj_data_path.constData());
+    CPLSetConfigOption(
+        "PROJ_LIB",
+        encoded_proj_data_path.constData());
+
+    EnsureGdalInitialized();
 
     QStringList missing_drivers;
     if (!HasDriver("GTiff")) {
@@ -190,13 +214,62 @@ EnvironmentCheckResult EnvironmentChecker::Run() {
     }
 
     QString proj_error;
-    if (!CanTransformWithProj(&proj_error)) {
+    if (!CanTransformWithProj(
+            directories.proj_data,
+            &proj_error)) {
         return {false, proj_error};
     }
 
     const QString message = QString("Qt %1 + GDAL %2 + PROJ verification OK")
                                 .arg(QLibraryInfo::version().toString(), GDALVersionInfo("RELEASE_NAME"));
     return {true, message};
+}
+
+OperationResult EnvironmentChecker::ResolveDataDirectories(
+    const QString& executable_directory,
+    GisDataDirectories* directories) {
+    if (directories == nullptr) {
+        return OperationResult::Fail(
+            "GIS data directory output is null");
+    }
+
+    GisDataDirectories resolved;
+    resolved.gdal_data = FindDataPath(
+        "GDAL_DATA",
+        "GDAL_DATA",
+        nullptr,
+        QStringLiteral("gdal"),
+        QStringLiteral("gdalvrt.xsd"),
+        executable_directory);
+    if (resolved.gdal_data.isEmpty()) {
+        resolved.gdal_data = DefaultGdalDataPath();
+    }
+    resolved.proj_data = FindDataPath(
+        "PROJ_DATA",
+        "PROJ_DATA",
+        "PROJ_LIB",
+        QStringLiteral("proj"),
+        QStringLiteral("proj.db"),
+        executable_directory);
+    if (resolved.proj_data.isEmpty()) {
+        resolved.proj_data = DefaultProjDataPath();
+    }
+
+    QStringList missing;
+    if (resolved.gdal_data.isEmpty()) {
+        missing.append(QStringLiteral("GDAL_DATA"));
+    }
+    if (resolved.proj_data.isEmpty()) {
+        missing.append(QStringLiteral("PROJ_DATA"));
+    }
+    if (!missing.isEmpty()) {
+        return OperationResult::Fail(
+            QStringLiteral("GIS data directories not found: %1")
+            .arg(missing.join(QStringLiteral(", "))));
+    }
+
+    *directories = std::move(resolved);
+    return OperationResult::Ok();
 }
 
 }  // namespace sampling

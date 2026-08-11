@@ -10,47 +10,74 @@
 
 namespace sampling {
 
-    // 使用 min/max，避免 QRectF 的 y/height 语义与地图坐标混淆。
-    struct MapExtent {
-        double min_x = 0.0;
-        double min_y = 0.0;
-        double max_x = 0.0;
-        double max_y = 0.0;
-    };
+/**
+ * @brief Axis-aligned numeric extent in the owning layer's CRS units.
+ *
+ * Explicit minima and maxima avoid QRectF y/height conventions. A usable
+ * extent has finite values with min_x < max_x and min_y < max_y.
+ */
+struct MapExtent {
+    double min_x = 0.0;
+    double min_y = 0.0;
+    double max_x = 0.0;
+    double max_y = 0.0;
+};
 
-    struct MapRing {
-        QVector<QPointF> points;
-    };
+/**
+ * @brief Polygon ring expressed in map coordinates.
+ *
+ * Points use the owning layer's CRS units. Consumers close the ring, so the
+ * first point need not be repeated; at least three finite points are required.
+ */
+struct MapRing {
+    QVector<QPointF> points;
+};
 
-    struct MapPolygon {
-        MapRing exterior_ring;
-        QVector<MapRing> interior_rings;
-    };
+/** @brief Polygon exterior plus zero or more holes in one common CRS. */
+struct MapPolygon {
+    MapRing exterior_ring;
+    QVector<MapRing> interior_rings;
+};
 
-    struct RasterDisplayData {
-        // B 返回前必须完成颜色转换和降采样。
-        QImage preview;
+/**
+ * @brief Raster preview value payload suitable for queued Qt delivery.
+ *
+ * The value owns its implicitly shared QImage data and contains no GDAL/OGR
+ * handles. Do not mutate a shared instance concurrently across threads.
+ */
+struct RasterDisplayData {
+    /** Colorized and, when needed, downsampled display image. */
+    QImage preview;
 
-        // 数值地图范围。
-        MapExtent extent;
+    /** Numeric coverage in @c coordinate_system units. */
+    MapExtent extent;
 
-        // 把 preview 的像素坐标转换成统一地图坐标。
-        // 必须与 preview 的尺寸对应，不能仍然对应原始影像尺寸。
-        QTransform image_to_map_transform;
+    /**
+     * Transform from preview pixel coordinates to map coordinates. It must
+     * match the preview dimensions, not the original raster dimensions.
+     */
+    QTransform image_to_map_transform;
 
-        // A 只显示，不进行比较或转换。
-        QString coordinate_system;
-    };
+    /** Human-readable CRS text for display only, never CRS comparison. */
+    QString coordinate_system;
+};
 
-    struct StudyAreaDisplayData {
-        // B 返回前必须把这些点转换到分类图坐标系。
-        QVector<MapPolygon> polygons;
+/**
+ * @brief Owned display geometry for a study area in classification-map CRS.
+ *
+ * The payload contains copied Qt values and owns no OGR geometries. It may be
+ * queued between threads, provided no thread mutates the same value concurrently.
+ */
+struct StudyAreaDisplayData {
+    /** Polygons transformed to the classification-map CRS. */
+    QVector<MapPolygon> polygons;
 
-        MapExtent extent;
+    /** Numeric polygon coverage in @c coordinate_system units. */
+    MapExtent extent;
 
-        // A 只显示，不进行比较或转换。
-        QString coordinate_system;
-    };
+    /** Human-readable CRS text for display only, never CRS comparison. */
+    QString coordinate_system;
+};
 
 }  // namespace sampling
 

@@ -1,6 +1,7 @@
 #include "src/ui/remote_sampling_validator.h"
 #include "src/core/accuracy_calculator.h"
 #include "src/core/batch_sampler.h"
+#include "src/core/batch_job_runner.h"
 #include "src/core/project_file.h"
 #include "src/core/quality_evaluator.h"
 #include "src/core/raster_reader.h"
@@ -105,11 +106,9 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 
 RemoteSamplingValidator::~RemoteSamplingValidator() {
 	// 为非 closeEvent 路径保留兜底等待，防止工作线程访问已销毁的窗口。
-	if (batch_thread_ != nullptr &&
-		batch_thread_->isRunning()) {
-		batch_thread_->requestInterruption();
-		batch_thread_->quit();
-		batch_thread_->wait();
+	if (batch_job_runner_ != nullptr) {
+		batch_job_runner_->CancelAll();
+		batch_job_runner_->WaitForDone(-1);
 	}
 
 	delete ui_;
@@ -121,8 +120,8 @@ void RemoteSamplingValidator::closeEvent(
 		return;
 	}
 
-	if (batch_thread_ != nullptr &&
-		batch_thread_->isRunning()) {
+	if (batch_job_runner_ != nullptr &&
+		batch_job_runner_->IsRunning()) {
 		const QMessageBox::StandardButton answer =
 			QMessageBox::question(
 				this,
@@ -150,55 +149,11 @@ void RemoteSamplingValidator::closeEvent(
 		event->ignore();
 		return;
 	}
-	// B 的单任务接口当前不支持中途取消。requestInterruption()
-	// 只阻止下一条任务启动，wait() 保证窗口销毁前线程已经结束。
-	if (batch_thread_ != nullptr &&
-    batch_thread_->isRunning()) {
-    QThread* const running_thread =
-        batch_thread_;
-
-    QProgressDialog wait_dialog(
-        tr("正在等待当前批处理任务安全结束……"),
-        QString(),
-        0,
-        0,
-        this);
-
-    wait_dialog.setWindowTitle(tr("正在退出"));
-	wait_dialog.setWindowFlag(
-		Qt::WindowCloseButtonHint,
-		false);
-
-	wait_dialog.setWindowFlag(
-		Qt::WindowContextHelpButtonHint,
-		false);
-    wait_dialog.setCancelButton(nullptr);
-    wait_dialog.setWindowModality(
-        Qt::ApplicationModal);
-    wait_dialog.setMinimumDuration(0);
-    wait_dialog.setAutoClose(false);
-    wait_dialog.setAutoReset(false);
-
-    QEventLoop wait_loop;
-
-    connect(
-        running_thread,
-        &QThread::finished,
-        &wait_loop,
-        &QEventLoop::quit);
-
-    running_thread->requestInterruption();
-    running_thread->quit();
-
-    wait_dialog.show();
-
-    if (running_thread->isRunning()) {
-        wait_loop.exec(
-            QEventLoop::ExcludeUserInputEvents);
-    }
-
-    wait_dialog.close();
-}
+	if (batch_job_runner_ != nullptr &&
+		batch_job_runner_->IsRunning()) {
+		batch_job_runner_->CancelAll();
+		batch_job_runner_->WaitForDone(-1);
+	}
 
 	event->accept();
 }

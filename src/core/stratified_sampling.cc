@@ -48,10 +48,14 @@ OperationResult CountCandidates(
     const StrataLayer* strata_layer,
     StratificationMode mode,
     CandidateCounts* counts,
-    long long* total_count) {
+    long long* total_count,
+    const std::function<bool()>& cancellation) {
     CandidateCounts next_counts;
     long long next_total_count = 0;
     for (int row = 0; row < raster_reader.info().height; ++row) {
+        if (cancellation && cancellation()) {
+            return OperationResult::Fail("Sampling cancelled");
+        }
         for (int column = 0; column < raster_reader.info().width; ++column) {
             double x = 0.0;
             double y = 0.0;
@@ -171,8 +175,9 @@ StratifiedSampling::StratifiedSampling(
     const RasterReader* raster_reader,
     const VectorReader* roi_reader,
     const StrataLayer* strata_layer,
-    const StratifiedSamplingParameters& parameters)
-    : SamplingEngine(raster_reader, roi_reader),
+    const StratifiedSamplingParameters& parameters,
+    const std::function<bool()>& cancellation)
+    : SamplingEngine(raster_reader, roi_reader, cancellation),
       strata_layer_(strata_layer),
       parameters_(parameters) {}
 
@@ -205,7 +210,7 @@ OperationResult StratifiedSampling::BuildPlan(
     long long total_count = 0;
     OperationResult result = CountCandidates(
         *raster_reader_, *roi_reader_, strata_layer_, parameters_.mode,
-        &counts, &total_count);
+        &counts, &total_count, cancellation_);
     if (!result.ok) {
         return result;
     }
@@ -261,7 +266,8 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
     CandidateCounts counts;
     long long total_count = 0;
     OperationResult result = CountCandidates(
-        *raster_reader_, *roi_reader_, strata_layer_, parameters_.mode, &counts, &total_count);
+        *raster_reader_, *roi_reader_, strata_layer_, parameters_.mode,
+        &counts, &total_count, cancellation_);
     if (!result.ok) {
         return result;
     }
@@ -286,6 +292,9 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
 
     std::mt19937_64 random_engine(parameters_.random_seed);
     for (int row = 0; row < raster_reader_->info().height; ++row) {
+        if (IsCancellationRequested()) {
+            return OperationResult::Fail("Sampling cancelled");
+        }
         for (int column = 0; column < raster_reader_->info().width; ++column) {
             double x = 0.0;
             double y = 0.0;
@@ -341,6 +350,9 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
     QVector<Sample> generated_samples;
     generated_samples.reserve(parameters_.sample_count);
     for (const auto& item : reservoirs) {
+        if (IsCancellationRequested()) {
+            return OperationResult::Fail("Sampling cancelled");
+        }
         const Reservoir& reservoir = item.second;
         if (reservoir.candidates.size() != static_cast<std::size_t>(reservoir.target_count)) {
             return OperationResult::Fail("A stratum has fewer candidates than its allocation");

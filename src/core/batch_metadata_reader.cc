@@ -94,7 +94,10 @@ OperationResult BatchMetadataReader::Run(
         Notify(task, progress_callback);
 
         RasterReader reader;
-        const OperationResult result = reader.Open(task.input_path);
+        RasterOpenOptions open_options;
+        open_options.build_preview = false;
+        const OperationResult result =
+            reader.Open(task.input_path, open_options);
         if (!result.ok) {
             task.status = BatchTaskStatus::kFailed;
             task.progress = 100;

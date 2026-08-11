@@ -4,6 +4,7 @@
 #include "src/ui/ui_theme.h"
 #include "src/core/project_file.h"
 #include "src/core/raster_reader.h"
+#include "src/core/sample_io.h"
 #include "src/core/vector_reader.h"
 #include "src/core/crs_service.h"
 
@@ -98,6 +99,8 @@ SaveTaskToFile(
     if (file_path.trimmed().isEmpty()) {
         return false;
     }
+
+    CaptureBatchDefaults();
 
     QString normalized_path =
         QFileInfo(file_path)
@@ -331,6 +334,8 @@ HandleNewTask() {
 
     task_state_ =
         std::move(next_state);
+    RestoreBatchDefaults();
+    UpdateBatchOperationControls();
     has_active_task_ = true;
     // ResetTaskUi() 执行时 task_state_ 还是旧任务，
     // 新状态提交后必须再刷新一次按钮和报告页。
@@ -415,7 +420,7 @@ HandleOpenTask() {
 
     // 在替换当前任务前验证所有引用文件。
     if (!ValidateTaskReferences(
-        next_state,
+        &next_state,
         &error_message)) {
         QMessageBox::warning(
             this,
@@ -515,6 +520,13 @@ HandleOpenTask() {
     has_active_task_ = true;
     SetDirty(false);
 
+    for (const QString& warning :
+        task_state_.compatibility_warnings) {
+        AppendLog(
+            QStringLiteral("[Compatibility] %1")
+            .arg(warning));
+    }
+
     AppendLog(
         tr("[任务] 工程打开成功：%1")
         .arg(
@@ -559,8 +571,15 @@ ReadTaskFile(
 
 bool RemoteSamplingValidator::
 ValidateTaskReferences(
-    const ValidationTaskState& state,
+    ValidationTaskState* state_pointer,
     QString* error_message) const {
+    if (state_pointer == nullptr) {
+        SetTaskParseError(
+            error_message,
+            tr("Project state output is null."));
+        return false;
+    }
+    ValidationTaskState& state = *state_pointer;
     if (task_tab_widget_ == nullptr ||
         state.current_page_index < 0 ||
         state.current_page_index >=
@@ -675,6 +694,14 @@ ValidateTaskReferences(
             test_raster_reader->info()
             .crs_info.normalized_wkt;
 
+        if (!remote_sampling_validator_internal::
+                ApplyLegacySampleCrsMigration(
+                    actual_classification_crs,
+                    &state,
+                    error_message)) {
+            return false;
+        }
+
         const auto require_same_crs =
             [&actual_classification_crs, error_message](
                 const QString& saved_crs,
@@ -780,6 +807,45 @@ ValidateTaskReferences(
 
     if (state.samples.isEmpty() &&
         !state.sample_path.isEmpty()) {
+        if (QFileInfo(state.sample_path).suffix().compare(
+                QStringLiteral("csv"),
+                Qt::CaseInsensitive) == 0) {
+            QVector<sampling::Sample> csv_samples;
+            const sampling::OperationResult csv_result =
+                sampling::SampleIo::ImportCsv(
+                    state.sample_path,
+                    &csv_samples);
+            QString csv_validation_error;
+            if (!csv_result.ok ||
+                !remote_sampling_validator_internal::ValidateImportedSamples(
+                    csv_samples,
+                    &csv_validation_error)) {
+                SetTaskParseError(
+                    error_message,
+                    csv_result.ok
+                        ? csv_validation_error
+                        : csv_result.message);
+                return false;
+            }
+
+            const sampling::RasterExtent& raster_extent =
+                test_raster_reader->info().extent;
+            for (const sampling::Sample& sample : csv_samples) {
+                if (!std::isfinite(sample.x) ||
+                    !std::isfinite(sample.y) ||
+                    sample.x < raster_extent.min_x ||
+                    sample.x > raster_extent.max_x ||
+                    sample.y < raster_extent.min_y ||
+                    sample.y > raster_extent.max_y) {
+                    SetTaskParseError(
+                        error_message,
+                        tr("CSV sample coordinates are outside the classification raster extent."));
+                    return false;
+                }
+            }
+            return true;
+        }
+
         sampling::VectorReader
             test_sample_reader;
 
@@ -823,6 +889,9 @@ RestoreTaskState(
 
     RestoreSamplingDesignControls(
         task_state_.sampling_design);
+
+    RestoreBatchDefaults();
+    UpdateBatchOperationControls();
 
     if (!task_state_
         .classification_map_path

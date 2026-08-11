@@ -1,53 +1,37 @@
 #include "src/ui/remote_sampling_validator.h"
 #include "src/ui/remote_sampling_validator_internal.h"
 #include "src/ui/ui_theme.h"
-#include "src/core/batch_sampler.h"
-#include "src/core/sample_io.h"
 
-#include <memory>
-#include <utility>
+#include "src/core/batch_job_runner.h"
 
-#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
-#include <QtCore/QItemSelectionModel>
-#include <QtCore/QtGlobal>
-#include <QtCore/QEventLoop>
 #include <QtCore/QFileInfo>
-#include <QtCore/QMetaObject>
-#include <QtCore/QThread>
 #include <QtCore/QHash>
-#include <QtGui/QClipboard>
-#include <QtGui/QIcon>
-#include <QtGui/QPainter>
+#include <QtCore/QItemSelectionModel>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QAction>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QComboBox>
-#include <QtWidgets/QDialog>
-#include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFormLayout>
+#include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMessageBox>
-#include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QProgressBar>
 #include <QtWidgets/QPushButton>
-#include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QSpinBox>
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QStyledItemDelegate>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QStyleOption>
 #include <QtWidgets/QTableWidget>
 #include <QtWidgets/QVBoxLayout>
-#include <QtWidgets/QFrame>
-#include <QtWidgets/QScrollArea>
-#include <QtWidgets/QWidget>
-
-using remote_sampling_validator_internal::BatchWorkerTask;
-using remote_sampling_validator_internal::FormatLocalDateTime;
-using remote_sampling_validator_internal::ValidateGeneratedSamples;
 
 using remote_sampling_validator_internal::kBatchTaskColumnCount;
 using remote_sampling_validator_internal::kBatchTaskCompletionTimeColumn;
@@ -64,2107 +48,950 @@ using remote_sampling_validator_internal::kBatchTaskTypeColumn;
 
 namespace {
 
-	class BatchProgressDelegate final :
-		public QStyledItemDelegate {
-	public:
-		explicit BatchProgressDelegate(
-			QObject* parent)
-			: QStyledItemDelegate(parent) {}
+constexpr int kBatchOperationRole = Qt::UserRole + 10;
+constexpr int kBatchDatasetTypeRole = Qt::UserRole + 11;
+constexpr int kBatchSourceCrsRole = Qt::UserRole + 12;
+constexpr int kBatchTargetCrsRole = Qt::UserRole + 13;
+constexpr int kBatchClipModeRole = Qt::UserRole + 14;
+constexpr int kBatchStudyAreaRole = Qt::UserRole + 15;
+constexpr int kBatchResamplingRole = Qt::UserRole + 16;
 
-		void paint(
-			QPainter* painter,
-			const QStyleOptionViewItem& option,
-			const QModelIndex& index) const override {
-			QStyleOptionViewItem item_option(option);
-			initStyleOption(&item_option, index);
+class BatchProgressDelegate final : public QStyledItemDelegate {
+public:
+    explicit BatchProgressDelegate(QObject* parent)
+        : QStyledItemDelegate(parent) {}
 
-			// 先绘制普通表格单元格背景、选中和焦点状态，
-			// 但不重复绘制百分比文字。
-			item_option.text.clear();
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        QStyleOptionViewItem item_option(option);
+        initStyleOption(&item_option, index);
+        item_option.text.clear();
+        QStyle* const style = item_option.widget != nullptr
+                                  ? item_option.widget->style()
+                                  : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &item_option, painter,
+                           item_option.widget);
+        QStyleOptionProgressBar bar;
+        bar.rect = option.rect.adjusted(6, 6, -6, -6);
+        bar.minimum = 0;
+        bar.maximum = 100;
+        bar.progress = qBound(
+            0, index.data(kBatchTaskProgressRole).toInt(), 100);
+        bar.text = QStringLiteral("%1%").arg(bar.progress);
+        bar.textVisible = true;
+        bar.textAlignment = Qt::AlignCenter;
+        style->drawControl(QStyle::CE_ProgressBar, &bar, painter,
+                           item_option.widget);
+    }
+};
 
-			QStyle* const style =
-				item_option.widget != nullptr
-				? item_option.widget->style()
-				: QApplication::style();
+QIcon StatusIcon(const QWidget* widget, sampling::BatchJobStatus status) {
+    QStyle::StandardPixmap pixmap = QStyle::SP_ArrowRight;
+    switch (status) {
+    case sampling::BatchJobStatus::kQueued:
+        pixmap = QStyle::SP_ArrowRight;
+        break;
+    case sampling::BatchJobStatus::kRunning:
+        pixmap = QStyle::SP_BrowserReload;
+        break;
+    case sampling::BatchJobStatus::kCompleted:
+        pixmap = QStyle::SP_DialogApplyButton;
+        break;
+    case sampling::BatchJobStatus::kFailed:
+        pixmap = QStyle::SP_MessageBoxCritical;
+        break;
+    case sampling::BatchJobStatus::kCancelled:
+        pixmap = QStyle::SP_DialogCancelButton;
+        break;
+    }
+    return widget->style()->standardIcon(pixmap, nullptr, widget);
+}
 
-			style->drawControl(
-				QStyle::CE_ItemViewItem,
-				&item_option,
-				painter,
-				item_option.widget);
+QString OperationText(sampling::BatchOperation operation) {
+    switch (operation) {
+    case sampling::BatchOperation::kImport:
+        return QCoreApplication::translate("RemoteSamplingValidator", "导入");
+    case sampling::BatchOperation::kClip:
+        return QCoreApplication::translate("RemoteSamplingValidator", "裁剪");
+    case sampling::BatchOperation::kReproject:
+        return QCoreApplication::translate("RemoteSamplingValidator", "重投影");
+    case sampling::BatchOperation::kProcess:
+        return QCoreApplication::translate("RemoteSamplingValidator", "处理");
+    case sampling::BatchOperation::kSample:
+        return QCoreApplication::translate("RemoteSamplingValidator", "抽样");
+    case sampling::BatchOperation::kAccuracyReport:
+        return QCoreApplication::translate(
+            "RemoteSamplingValidator", "精度报告");
+    }
+    return QCoreApplication::translate("RemoteSamplingValidator", "未知");
+}
 
-			const int progress =
-				qBound(
-					0,
-					index.data(
-						kBatchTaskProgressRole)
-					.toInt(),
-					100);
+QString OutputExtension(sampling::BatchDatasetType type) {
+    switch (type) {
+    case sampling::BatchDatasetType::kRaster: return QStringLiteral("tif");
+    case sampling::BatchDatasetType::kVector: return QStringLiteral("gpkg");
+    case sampling::BatchDatasetType::kCsv: return QStringLiteral("csv");
+    }
+    return QStringLiteral("dat");
+}
 
-			QStyleOptionProgressBar progress_option;
-			progress_option.rect =
-				option.rect.adjusted(6, 6, -6, -6);
-			progress_option.direction =
-				item_option.direction;
-			progress_option.palette =
-				item_option.palette;
-			progress_option.state =
-				item_option.state;
-			progress_option.minimum = 0;
-			progress_option.maximum = 100;
-			progress_option.progress = progress;
-			progress_option.text =
-				QStringLiteral("%1%").arg(progress);
-			progress_option.textVisible = true;
-			progress_option.textAlignment =
-				Qt::AlignCenter;
-			progress_option.orientation =
-				Qt::Horizontal;
-
-			style->drawControl(
-				QStyle::CE_ProgressBar,
-				&progress_option,
-				painter,
-				item_option.widget);
-		}
-	};
-
-	QIcon BatchTaskStatusIcon(
-		const QWidget* widget,
-		sampling::BatchTaskStatus status) {
-		if (widget == nullptr) {
-			return QIcon();
-		}
-
-		QStyle::StandardPixmap standard_pixmap =
-			QStyle::SP_ArrowRight;
-
-		switch (status) {
-		case sampling::BatchTaskStatus::kQueued:
-			standard_pixmap =
-				QStyle::SP_ArrowRight;
-			break;
-
-		case sampling::BatchTaskStatus::kRunning:
-			standard_pixmap =
-				QStyle::SP_BrowserReload;
-			break;
-
-		case sampling::BatchTaskStatus::kCompleted:
-			standard_pixmap =
-				QStyle::SP_DialogApplyButton;
-			break;
-
-		case sampling::BatchTaskStatus::kFailed:
-			standard_pixmap =
-				QStyle::SP_MessageBoxCritical;
-			break;
-		}
-
-		return widget->style()->standardIcon(
-			standard_pixmap,
-			nullptr,
-			widget);
-	}
+QString EffectiveCrs(const QComboBox* combo) {
+    if (combo == nullptr) {
+        return QString();
+    }
+    const QString text = combo->currentText().trimmed();
+    return text == QStringLiteral("Custom EPSG/WKT") ? QString() : text;
+}
 
 }  // namespace
 
-void RemoteSamplingValidator::
-CreateBatchProcessingPage() {
-	auto* scroll_area =
-		new QScrollArea(task_tab_widget_);
-
-	scroll_area->setObjectName(
-		"batch_processing_scroll_area");
-	scroll_area->setWidgetResizable(true);
-	scroll_area->setFrameShape(QFrame::NoFrame);
-	scroll_area->setFocusPolicy(Qt::NoFocus);
-	scroll_area->setHorizontalScrollBarPolicy(
-		Qt::ScrollBarAlwaysOff);
-	scroll_area->setVerticalScrollBarPolicy(
-		Qt::ScrollBarAsNeeded);
-
-	auto* page = new QWidget(scroll_area);
-
-	page->setObjectName(
-		"batch_processing_page");
-
-	scroll_area->setWidget(page);
-
-	auto* page_layout =
-		new QVBoxLayout(page);
-
-	page_layout->setContentsMargins(
-		12, 12, 12, 12);
-
-	page_layout->setSpacing(8);
-
-	auto* description_title_label =
-		new QLabel(
-			tr("批处理说明"),
-			page);
-
-	UiTheme::SetTextRole(
-		description_title_label,
-		UiTheme::TextRole::kSectionTitle);
-
-	auto* description_label =
-		new QLabel(
-			tr("一次可添加多个研究区。"
-				"每条任务写入独立子目录，避免输出覆盖；"
-				"单条任务失败不会中断后续任务。"),
-			page);
-
-	description_label->setWordWrap(true);
-	description_label->setAccessibleName(
-		tr("批处理说明"));
-
-	UiTheme::SetTextRole(
-		description_label,
-		UiTheme::TextRole::kSecondary);
-
-	page_layout->addWidget(
-		description_title_label);
-
-	page_layout->addWidget(
-		description_label);
-
-	auto* queue_title_label =
-		new QLabel(
-			tr("队列操作"),
-			page);
-
-	UiTheme::SetTextRole(
-		queue_title_label,
-		UiTheme::TextRole::kSectionTitle);
-
-	page_layout->addWidget(
-		queue_title_label);
-
-	auto* edit_button_layout =
-		new QHBoxLayout();
-
-	add_batch_task_button_ =
-		new QPushButton(
-			tr("添加任务"),
-			page);
-
-	remove_batch_task_button_ =
-		new QPushButton(
-			tr("移除任务"),
-			page);
-
-	clear_queued_batch_tasks_button_ =
-		new QPushButton(
-			tr("清空未运行任务"),
-			page);
-
-	add_batch_task_button_->setObjectName(
-		"add_batch_task_button");
-
-	remove_batch_task_button_->setObjectName(
-		"remove_batch_task_button");
-
-	clear_queued_batch_tasks_button_->setObjectName(
-		"clear_queued_batch_tasks_button");
-
-	UiTheme::SetControlRole(
-		add_batch_task_button_,
-		UiTheme::ControlRole::kSecondary);
-
-	UiTheme::SetControlRole(
-		remove_batch_task_button_,
-		UiTheme::ControlRole::kText);
-
-	UiTheme::SetControlRole(
-		clear_queued_batch_tasks_button_,
-		UiTheme::ControlRole::kDanger);
-
-	edit_button_layout->addWidget(
-		add_batch_task_button_);
-
-	edit_button_layout->addWidget(
-		remove_batch_task_button_);
-
-	edit_button_layout->addStretch();
-
-	edit_button_layout->addWidget(
-		clear_queued_batch_tasks_button_);
-
-	page_layout->addLayout(
-		edit_button_layout);
-
-	auto* table_title_label =
-		new QLabel(
-			tr("任务表"),
-			page);
-
-	UiTheme::SetTextRole(
-		table_title_label,
-		UiTheme::TextRole::kSectionTitle);
-
-	page_layout->addWidget(
-		table_title_label);
-
-	batch_task_table_widget_ =
-		new QTableWidget(page);
-
-	batch_task_table_widget_->setObjectName(
-		"batch_task_table_widget");
-
-	batch_task_table_widget_->setAccessibleName(
-		tr("批处理任务表"));
-
-	batch_task_table_widget_->setAccessibleDescription(
-		tr("使用上下方向键选择任务。"
-			"失败任务可按 Enter 或双击查看完整错误；"
-			"按 Tab 离开任务表。"));
-
-	batch_task_table_widget_->setColumnCount(
-		kBatchTaskColumnCount);
-
-	batch_task_table_widget_->
-		setHorizontalHeaderLabels(
-			QStringList()
-			<< tr("任务编号")
-			<< tr("任务类型")
-			<< tr("输入文件")
-			<< tr("输出文件")
-			<< tr("状态")
-			<< tr("进度")
-			<< tr("样本数量")
-			<< tr("完成时间")
-			<< tr("错误信息"));
-
-	batch_task_table_widget_->
-		setSelectionBehavior(
-			QAbstractItemView::SelectRows);
-
-	batch_task_table_widget_->
-		setSelectionMode(
-			QAbstractItemView::SingleSelection);
-
-	// 参数和路径不允许直接在表格中修改。
-	// 因而运行中的任务也不可能被修改参数。
-	batch_task_table_widget_->
-		setEditTriggers(
-			QAbstractItemView::NoEditTriggers);
-
-	batch_task_table_widget_->
-		setAlternatingRowColors(true);
-
-	batch_task_table_widget_->
-		setWordWrap(false);
-
-	batch_task_table_widget_->
-		setTabKeyNavigation(false);
-
-	batch_task_table_widget_->
-		setCornerButtonEnabled(false);
-
-	// 路径过长时保留开头和文件名，
-	// 例如 C:\Users\...\roi_a.geojson。
-	batch_task_table_widget_->
-		setTextElideMode(
-			Qt::ElideMiddle);
-
-	batch_task_table_widget_->
-		setHorizontalScrollMode(
-			QAbstractItemView::ScrollPerPixel);
-
-	batch_task_table_widget_->
-		setSortingEnabled(false);
-
-	batch_task_table_widget_->
-		verticalHeader()->setVisible(false);
-
-	batch_task_table_widget_->
-		verticalHeader()->setDefaultSectionSize(32);
-
-	batch_task_table_widget_->
-		setItemDelegateForColumn(
-			kBatchTaskProgressColumn,
-			new BatchProgressDelegate(
-				batch_task_table_widget_));
-
-	auto* batch_header =
-		batch_task_table_widget_->
-		horizontalHeader();
-
-	// 所有列允许用户手动拖动宽度，
-	// 避免多个 Stretch 列互相挤压。
-	batch_header->setSectionResizeMode(
-		QHeaderView::Interactive);
-
-	batch_header->setMinimumSectionSize(60);
-	batch_header->setStretchLastSection(false);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskIdColumn,
-		76);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskTypeColumn,
-		96);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskInputColumn,
-		220);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskOutputColumn,
-		220);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskStatusColumn,
-		92);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskProgressColumn,
-		116);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskSampleCountColumn,
-		84);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskCompletionTimeColumn,
-		148);
-
-	batch_task_table_widget_->setColumnWidth(
-		kBatchTaskErrorColumn,
-		200);
-
-	// 仅输入路径列吸收剩余空间；其他列仍允许用户拖动。
-	batch_header->setSectionResizeMode(
-		kBatchTaskInputColumn,
-		QHeaderView::Stretch);
-
-	page_layout->addWidget(
-		batch_task_table_widget_,
-		1);
-
-	auto* summary_title_label =
-		new QLabel(
-			tr("执行摘要"),
-			page);
-
-	UiTheme::SetTextRole(
-		summary_title_label,
-		UiTheme::TextRole::kSectionTitle);
-
-	page_layout->addWidget(
-		summary_title_label);
-
-	batch_summary_label_ =
-		new QLabel(page);
-
-	batch_summary_label_->setObjectName(
-		"batch_summary_label");
-
-	batch_summary_label_->setWordWrap(true);
-	batch_summary_label_->setAccessibleName(
-		tr("批处理执行摘要"));
-
-	UiTheme::SetSurfaceRole(
-		batch_summary_label_,
-		UiTheme::SurfaceRole::kAlternate);
-
-	page_layout->addWidget(
-		batch_summary_label_);
-
-	auto* operation_title_label =
-		new QLabel(
-			tr("执行操作"),
-			page);
-
-	UiTheme::SetTextRole(
-		operation_title_label,
-		UiTheme::TextRole::kSectionTitle);
-
-	page_layout->addWidget(
-		operation_title_label);
-
-	batch_availability_label_ =
-		new QLabel(page);
-
-	batch_availability_label_->setObjectName(
-		"batch_availability_label");
-
-	batch_availability_label_->setWordWrap(true);
-	batch_availability_label_->setVisible(false);
-	batch_availability_label_->setAccessibleName(
-		tr("批处理运行限制说明"));
-
-	UiTheme::SetFeedbackState(
-		batch_availability_label_,
-		UiTheme::FeedbackState::kWarning);
-
-	page_layout->addWidget(
-		batch_availability_label_);
-
-	auto* run_button_layout =
-		new QHBoxLayout();
-	
-	start_batch_tasks_button_ =
-		new QPushButton(
-			tr("开始批处理"),
-			page);
-
-	retry_failed_batch_tasks_button_ =
-		new QPushButton(
-			tr("重试全部失败任务"),
-			page);
-
-	show_batch_error_button_ =
-		new QPushButton(
-			tr("查看错误"),
-			page);
-
-	start_batch_tasks_button_->setObjectName(
-		"start_batch_tasks_button");
-
-	retry_failed_batch_tasks_button_->setObjectName(
-		"retry_failed_batch_tasks_button");
-
-	show_batch_error_button_->setObjectName(
-		"show_batch_error_button");
-
-	UiTheme::SetControlRole(
-		start_batch_tasks_button_,
-		UiTheme::ControlRole::kPrimary);
-
-	UiTheme::SetControlRole(
-		retry_failed_batch_tasks_button_,
-		UiTheme::ControlRole::kSecondary);
-
-	UiTheme::SetControlRole(
-		show_batch_error_button_,
-		UiTheme::ControlRole::kText);
-
-	run_button_layout->addWidget(
-		show_batch_error_button_);
-
-	run_button_layout->addWidget(
-		retry_failed_batch_tasks_button_);
-
-	run_button_layout->addStretch();
-
-	run_button_layout->addWidget(
-		start_batch_tasks_button_);
-
-	page_layout->addLayout(
-		run_button_layout);
-
-	connect(
-		add_batch_task_button_,
-		&QPushButton::clicked,
-		this,
-		&RemoteSamplingValidator::
-		HandleAddBatchTasks);
-
-	connect(
-		remove_batch_task_button_,
-		&QPushButton::clicked,
-		this,
-		&RemoteSamplingValidator::
-		HandleRemoveBatchTask);
-
-	connect(
-		clear_queued_batch_tasks_button_,
-		&QPushButton::clicked,
-		this,
-		&RemoteSamplingValidator::
-		HandleClearQueuedBatchTasks);
-
-	connect(
-		start_batch_tasks_button_,
-		&QPushButton::clicked,
-		this,
-		&RemoteSamplingValidator::
-		HandleStartBatchTasks);
-
-	connect(
-		retry_failed_batch_tasks_button_,
-		&QPushButton::clicked,
-		this,
-		&RemoteSamplingValidator::
-		HandleRetryFailedBatchTasks);
-
-	connect(
-		show_batch_error_button_,
-		&QPushButton::clicked,
-		this,
-		&RemoteSamplingValidator::
-		HandleShowBatchError);
-
-	connect(
-		batch_task_table_widget_,
-		&QTableWidget::itemSelectionChanged,
-		this,
-		[this]() {
-			UpdateBatchButtons();
-		});
-
-	connect(
-		batch_task_table_widget_,
-		&QTableWidget::cellActivated,
-		this,
-		[this](int row, int column) {
-			Q_UNUSED(column);
-
-			if (BatchTaskStatusAt(row) !=
-				sampling::BatchTaskStatus::kFailed) {
-				return;
-			}
-
-			const QTableWidgetItem* error_item =
-				batch_task_table_widget_->item(
-					row,
-					kBatchTaskErrorColumn);
-
-			if (error_item == nullptr ||
-				error_item->text().isEmpty()) {
-				return;
-			}
-
-			batch_task_table_widget_->setCurrentCell(
-				row,
-				kBatchTaskStatusColumn);
-
-			HandleShowBatchError();
-		});
-
-	QWidget::setTabOrder(
-		add_batch_task_button_,
-		remove_batch_task_button_);
-
-	QWidget::setTabOrder(
-		remove_batch_task_button_,
-		clear_queued_batch_tasks_button_);
-
-	QWidget::setTabOrder(
-		clear_queued_batch_tasks_button_,
-		batch_task_table_widget_);
-
-	QWidget::setTabOrder(
-		batch_task_table_widget_,
-		show_batch_error_button_);
-
-	QWidget::setTabOrder(
-		show_batch_error_button_,
-		retry_failed_batch_tasks_button_);
-
-	QWidget::setTabOrder(
-		retry_failed_batch_tasks_button_,
-		start_batch_tasks_button_);
-
-	task_tab_widget_->addTab(
-		scroll_area,
-		tr("批处理"));
-
-	UpdateBatchButtons();
+void RemoteSamplingValidator::CreateBatchProcessingPage() {
+    auto* scroll_area = new QScrollArea(task_tab_widget_);
+    scroll_area->setObjectName(QStringLiteral("batch_processing_scroll_area"));
+    scroll_area->setWidgetResizable(true);
+    scroll_area->setFrameShape(QFrame::NoFrame);
+    scroll_area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    auto* page = new QWidget(scroll_area);
+    page->setObjectName(QStringLiteral("batch_processing_page"));
+    scroll_area->setWidget(page);
+    auto* page_layout = new QVBoxLayout(page);
+    page_layout->setContentsMargins(12, 12, 12, 12);
+    page_layout->setSpacing(8);
+
+    auto* configuration_title = new QLabel(tr("批处理配置"), page);
+    UiTheme::SetTextRole(configuration_title, UiTheme::TextRole::kSectionTitle);
+    page_layout->addWidget(configuration_title);
+
+    batch_configuration_widget_ = new QWidget(page);
+    auto* form = new QFormLayout(batch_configuration_widget_);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setHorizontalSpacing(12);
+    form->setVerticalSpacing(7);
+
+    batch_operation_combo_box_ = new QComboBox(batch_configuration_widget_);
+    batch_operation_combo_box_->setObjectName("batch_operation_combo_box");
+    for (int value = static_cast<int>(sampling::BatchOperation::kImport);
+         value <= static_cast<int>(sampling::BatchOperation::kAccuracyReport);
+         ++value) {
+        const auto operation = static_cast<sampling::BatchOperation>(value);
+        batch_operation_combo_box_->addItem(OperationText(operation), value);
+    }
+
+    batch_dataset_type_combo_box_ = new QComboBox(batch_configuration_widget_);
+    batch_dataset_type_combo_box_->setObjectName("batch_dataset_type_combo_box");
+    batch_dataset_type_combo_box_->addItem(
+        tr("栅格"), static_cast<int>(sampling::BatchDatasetType::kRaster));
+    batch_dataset_type_combo_box_->addItem(
+        tr("矢量"), static_cast<int>(sampling::BatchDatasetType::kVector));
+    batch_dataset_type_combo_box_->addItem(
+        tr("CSV"), static_cast<int>(sampling::BatchDatasetType::kCsv));
+
+    const QStringList crs_presets = {
+        QStringLiteral("EPSG:4326"), QStringLiteral("EPSG:3857"),
+        QStringLiteral("EPSG:4490"), QStringLiteral("Custom EPSG/WKT")};
+    batch_source_crs_combo_box_ = new QComboBox(batch_configuration_widget_);
+    batch_source_crs_combo_box_->setObjectName("batch_source_crs_combo_box");
+    batch_source_crs_combo_box_->addItems(crs_presets);
+    batch_source_crs_combo_box_->setEditable(true);
+    batch_target_crs_combo_box_ = new QComboBox(batch_configuration_widget_);
+    batch_target_crs_combo_box_->setObjectName("batch_target_crs_combo_box");
+    batch_target_crs_combo_box_->addItems(crs_presets);
+    batch_target_crs_combo_box_->setEditable(true);
+
+    batch_clip_mode_combo_box_ = new QComboBox(batch_configuration_widget_);
+    batch_clip_mode_combo_box_->setObjectName("batch_clip_mode_combo_box");
+    batch_clip_mode_combo_box_->addItem(
+        tr("不裁剪"), static_cast<int>(sampling::BatchClipMode::kNone));
+    batch_clip_mode_combo_box_->addItem(
+        tr("共享研究区"),
+        static_cast<int>(sampling::BatchClipMode::kSharedStudyArea));
+    batch_clip_mode_combo_box_->addItem(
+        tr("按名称匹配研究区"),
+        static_cast<int>(sampling::BatchClipMode::kMatchedStudyArea));
+
+    batch_study_area_line_edit_ = new QLineEdit(batch_configuration_widget_);
+    batch_study_area_line_edit_->setObjectName("batch_study_area_line_edit");
+    browse_batch_study_area_button_ = new QPushButton(batch_configuration_widget_);
+    browse_batch_study_area_button_->setObjectName(
+        "browse_batch_study_area_button");
+    browse_batch_study_area_button_->setIcon(
+        style()->standardIcon(QStyle::SP_DirOpenIcon));
+    browse_batch_study_area_button_->setToolTip(tr("选择研究区"));
+    browse_batch_study_area_button_->setFixedSize(34, 30);
+    auto* study_area_row = new QWidget(batch_configuration_widget_);
+    auto* study_area_layout = new QHBoxLayout(study_area_row);
+    study_area_layout->setContentsMargins(0, 0, 0, 0);
+    study_area_layout->addWidget(batch_study_area_line_edit_, 1);
+    study_area_layout->addWidget(browse_batch_study_area_button_);
+
+    batch_output_directory_line_edit_ = new QLineEdit(batch_configuration_widget_);
+    batch_output_directory_line_edit_->setObjectName(
+        "batch_output_directory_line_edit");
+    browse_batch_output_directory_button_ =
+        new QPushButton(batch_configuration_widget_);
+    browse_batch_output_directory_button_->setObjectName(
+        "browse_batch_output_directory_button");
+    browse_batch_output_directory_button_->setIcon(
+        style()->standardIcon(QStyle::SP_DirOpenIcon));
+    browse_batch_output_directory_button_->setToolTip(
+        tr("选择输出目录"));
+    browse_batch_output_directory_button_->setFixedSize(34, 30);
+    auto* output_row = new QWidget(batch_configuration_widget_);
+    auto* output_layout = new QHBoxLayout(output_row);
+    output_layout->setContentsMargins(0, 0, 0, 0);
+    output_layout->addWidget(batch_output_directory_line_edit_, 1);
+    output_layout->addWidget(browse_batch_output_directory_button_);
+
+    batch_concurrency_spin_box_ = new QSpinBox(batch_configuration_widget_);
+    batch_concurrency_spin_box_->setObjectName("batch_concurrency_spin_box");
+    batch_concurrency_spin_box_->setRange(1, 8);
+    batch_concurrency_spin_box_->setFixedWidth(90);
+
+    batch_resampling_combo_box_ = new QComboBox(batch_configuration_widget_);
+    batch_resampling_combo_box_->setObjectName("batch_resampling_combo_box");
+    batch_resampling_combo_box_->addItem(
+        tr("最近邻"),
+        static_cast<int>(sampling::RasterResampling::kNearest));
+    batch_resampling_combo_box_->addItem(
+        tr("双线性"), static_cast<int>(sampling::RasterResampling::kBilinear));
+    batch_resampling_combo_box_->addItem(
+        tr("三次卷积"), static_cast<int>(sampling::RasterResampling::kCubic));
+
+    form->addRow(tr("操作"), batch_operation_combo_box_);
+    form->addRow(tr("数据类型"), batch_dataset_type_combo_box_);
+    form->addRow(tr("源坐标系"), batch_source_crs_combo_box_);
+    form->addRow(tr("目标坐标系"), batch_target_crs_combo_box_);
+    form->addRow(tr("裁剪模式"), batch_clip_mode_combo_box_);
+    form->addRow(tr("研究区"), study_area_row);
+    form->addRow(tr("输出目录"), output_row);
+    form->addRow(tr("并发数"), batch_concurrency_spin_box_);
+    form->addRow(tr("重采样"), batch_resampling_combo_box_);
+    page_layout->addWidget(batch_configuration_widget_);
+
+    auto* edit_layout = new QHBoxLayout();
+    add_batch_task_button_ = new QPushButton(tr("添加输入"), page);
+    add_batch_task_button_->setObjectName("add_batch_task_button");
+    UiTheme::SetControlRole(add_batch_task_button_, UiTheme::ControlRole::kSecondary);
+    remove_batch_task_button_ = new QPushButton(page);
+    remove_batch_task_button_->setObjectName("remove_batch_task_button");
+    remove_batch_task_button_->setIcon(
+        style()->standardIcon(QStyle::SP_TrashIcon));
+    remove_batch_task_button_->setToolTip(tr("删除所选任务"));
+    remove_batch_task_button_->setFixedSize(34, 30);
+    clear_queued_batch_tasks_button_ = new QPushButton(tr("清空等待任务"), page);
+    clear_queued_batch_tasks_button_->setObjectName(
+        "clear_queued_batch_tasks_button");
+    UiTheme::SetControlRole(clear_queued_batch_tasks_button_,
+                            UiTheme::ControlRole::kDanger);
+    edit_layout->addWidget(add_batch_task_button_);
+    edit_layout->addWidget(remove_batch_task_button_);
+    edit_layout->addStretch();
+    edit_layout->addWidget(clear_queued_batch_tasks_button_);
+    page_layout->addLayout(edit_layout);
+
+    batch_task_table_widget_ = new QTableWidget(page);
+    batch_task_table_widget_->setObjectName("batch_task_table_widget");
+    batch_task_table_widget_->setColumnCount(kBatchTaskColumnCount);
+    batch_task_table_widget_->setHorizontalHeaderLabels(
+        {tr("ID"), tr("操作"), tr("输入"), tr("输出"), tr("状态"),
+         tr("进度"), tr("已处理"), tr("完成时间"), tr("错误")});
+    batch_task_table_widget_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    batch_task_table_widget_->setSelectionMode(QAbstractItemView::SingleSelection);
+    batch_task_table_widget_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    batch_task_table_widget_->setMinimumHeight(230);
+    batch_task_table_widget_->setItemDelegateForColumn(
+        kBatchTaskProgressColumn,
+        new BatchProgressDelegate(batch_task_table_widget_));
+    QHeaderView* header = batch_task_table_widget_->horizontalHeader();
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setSectionResizeMode(kBatchTaskInputColumn, QHeaderView::Stretch);
+    header->setSectionResizeMode(kBatchTaskOutputColumn, QHeaderView::Stretch);
+    batch_task_table_widget_->setColumnWidth(kBatchTaskIdColumn, 60);
+    batch_task_table_widget_->setColumnWidth(kBatchTaskTypeColumn, 110);
+    batch_task_table_widget_->setColumnWidth(kBatchTaskStatusColumn, 90);
+    batch_task_table_widget_->setColumnWidth(kBatchTaskProgressColumn, 120);
+    page_layout->addWidget(batch_task_table_widget_, 1);
+
+    batch_summary_label_ = new QLabel(page);
+    batch_summary_label_->setObjectName("batch_summary_label");
+    batch_summary_label_->setWordWrap(true);
+    UiTheme::SetTextRole(batch_summary_label_, UiTheme::TextRole::kSecondary);
+    page_layout->addWidget(batch_summary_label_);
+    batch_availability_label_ = new QLabel(page);
+    batch_availability_label_->setObjectName("batch_availability_label");
+    batch_availability_label_->setWordWrap(true);
+    page_layout->addWidget(batch_availability_label_);
+
+    auto* run_layout = new QHBoxLayout();
+    show_batch_error_button_ = new QPushButton(tr("错误详情"), page);
+    show_batch_error_button_->setObjectName("show_batch_error_button");
+    retry_failed_batch_tasks_button_ = new QPushButton(page);
+    retry_failed_batch_tasks_button_->setObjectName(
+        "retry_failed_batch_tasks_button");
+    retry_failed_batch_tasks_button_->setIcon(
+        style()->standardIcon(QStyle::SP_BrowserReload));
+    retry_failed_batch_tasks_button_->setToolTip(tr("重试失败任务"));
+    retry_failed_batch_tasks_button_->setFixedSize(34, 30);
+    cancel_batch_tasks_button_ = new QPushButton(page);
+    cancel_batch_tasks_button_->setObjectName("cancel_batch_tasks_button");
+    cancel_batch_tasks_button_->setIcon(
+        style()->standardIcon(QStyle::SP_DialogCancelButton));
+    cancel_batch_tasks_button_->setToolTip(tr("取消运行中的任务"));
+    cancel_batch_tasks_button_->setFixedSize(34, 30);
+    start_batch_tasks_button_ = new QPushButton(tr("开始"), page);
+    start_batch_tasks_button_->setObjectName("start_batch_tasks_button");
+    UiTheme::SetControlRole(start_batch_tasks_button_, UiTheme::ControlRole::kPrimary);
+    run_layout->addWidget(show_batch_error_button_);
+    run_layout->addStretch();
+    run_layout->addWidget(retry_failed_batch_tasks_button_);
+    run_layout->addWidget(cancel_batch_tasks_button_);
+    run_layout->addWidget(start_batch_tasks_button_);
+    page_layout->addLayout(run_layout);
+
+    connect(add_batch_task_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleAddBatchTasks);
+    connect(remove_batch_task_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleRemoveBatchTask);
+    connect(clear_queued_batch_tasks_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleClearQueuedBatchTasks);
+    connect(start_batch_tasks_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleStartBatchTasks);
+    connect(cancel_batch_tasks_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleCancelBatchTasks);
+    connect(retry_failed_batch_tasks_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleRetryFailedBatchTasks);
+    connect(show_batch_error_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleShowBatchError);
+    connect(browse_batch_study_area_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleBrowseBatchStudyArea);
+    connect(browse_batch_output_directory_button_, &QPushButton::clicked, this,
+            &RemoteSamplingValidator::HandleBrowseBatchOutputDirectory);
+    connect(batch_operation_combo_box_, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, &RemoteSamplingValidator::UpdateBatchOperationControls);
+    connect(batch_dataset_type_combo_box_,
+            qOverload<int>(&QComboBox::currentIndexChanged), this,
+            &RemoteSamplingValidator::UpdateBatchOperationControls);
+    connect(batch_clip_mode_combo_box_,
+            qOverload<int>(&QComboBox::currentIndexChanged), this,
+            &RemoteSamplingValidator::UpdateBatchOperationControls);
+    connect(batch_source_crs_combo_box_, &QComboBox::currentTextChanged,
+            this, [this]() { CaptureBatchDefaults(); });
+    connect(batch_target_crs_combo_box_, &QComboBox::currentTextChanged,
+            this, [this]() { CaptureBatchDefaults(); });
+    connect(batch_study_area_line_edit_, &QLineEdit::textChanged,
+            this, [this]() { CaptureBatchDefaults(); });
+    connect(batch_output_directory_line_edit_, &QLineEdit::textChanged,
+            this, [this]() { CaptureBatchDefaults(); });
+    connect(batch_concurrency_spin_box_, qOverload<int>(&QSpinBox::valueChanged),
+            this, [this]() { CaptureBatchDefaults(); });
+    connect(batch_resampling_combo_box_,
+            qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this]() { CaptureBatchDefaults(); });
+    connect(batch_task_table_widget_, &QTableWidget::itemSelectionChanged,
+            this, &RemoteSamplingValidator::UpdateBatchButtons);
+
+    batch_job_runner_ = std::make_unique<sampling::BatchJobRunner>();
+    connect(batch_job_runner_.get(), &sampling::BatchJobRunner::JobProgress,
+            this, [this](const sampling::BatchProgress& progress) {
+                const int row = FindBatchTaskRow(progress.job_id);
+                if (row >= 0) {
+                    SetBatchTaskStatus(row, sampling::BatchJobStatus::kRunning,
+                                       progress.percent, QString());
+                }
+            }, Qt::QueuedConnection);
+    connect(batch_job_runner_.get(), &sampling::BatchJobRunner::JobFinished,
+            this, [this](const sampling::BatchJobResult& result) {
+                const int row = FindBatchTaskRow(result.job_id);
+                if (row < 0) {
+                    return;
+                }
+                const QString error = result.error_message.isEmpty()
+                    ? result.warnings.join(QStringLiteral("\n"))
+                    : result.error_message;
+                ApplyBatchTaskResult(
+                    row, result.status, result.output_path,
+                    static_cast<int>(qMin<qint64>(result.processed_count,
+                                                  std::numeric_limits<int>::max())),
+                    QDateTime::currentDateTime().toString(Qt::ISODate), error);
+            }, Qt::QueuedConnection);
+    connect(batch_job_runner_.get(), &sampling::BatchJobRunner::AllFinished,
+            this, [this]() {
+                is_batch_running_ = false;
+                CaptureBatchDefaults();
+                UpdateBatchButtons();
+                statusBar()->showMessage(tr("批处理已完成"), 5000);
+            }, Qt::QueuedConnection);
+
+    task_tab_widget_->addTab(scroll_area, tr("批处理"));
+    RestoreBatchDefaults();
+    UpdateBatchOperationControls();
+    UpdateBatchButtons();
 }
 
-void RemoteSamplingValidator::
-HandleAddBatchTasks() {
-	if (is_batch_running_) {
-		return;
-	}
-
-	const QStringList input_paths =
-		QFileDialog::getOpenFileNames(
-			this,
-			tr("选择多个研究区"),
-			QString(),
-			tr("研究区文件 "
-				"(*.shp *.geojson *.json *.gpkg);;"
-				"ESRI Shapefile (*.shp);;"
-				"GeoJSON (*.geojson *.json);;"
-				"GeoPackage (*.gpkg);;"
-				"所有文件 (*.*)"));
-
-	// 取消第一个文件对话框时不创建任何任务。
-	if (input_paths.isEmpty()) {
-		return;
-	}
-
-	const QString output_directory =
-		QFileDialog::getExistingDirectory(
-			this,
-			tr("选择批处理输出目录"),
-			QString(),
-			QFileDialog::ShowDirsOnly |
-			QFileDialog::DontResolveSymlinks);
-
-	// 即使已经选择了输入文件，取消输出目录对话框
-	// 也不能创建半成品或空任务。
-	if (output_directory.isEmpty()) {
-		return;
-	}
-
-	const QString absolute_output_directory =
-		QDir(output_directory).absolutePath();
-
-	batch_task_table_widget_->setUpdatesEnabled(false);
-
-	for (const QString& input_path : input_paths) {
-		AddBatchTaskRow(
-			QFileInfo(input_path)
-			.absoluteFilePath(),
-			absolute_output_directory);
-	}
-
-	batch_task_table_widget_->setUpdatesEnabled(true);
-	batch_task_table_widget_->viewport()->update();
-
-	UpdateBatchButtons();
-
-	statusBar()->showMessage(
-		tr("已添加 %1 条批处理任务")
-		.arg(input_paths.size()),
-		5000);
+void RemoteSamplingValidator::HandleBrowseBatchStudyArea() {
+    const auto mode = static_cast<sampling::BatchClipMode>(
+        batch_clip_mode_combo_box_->currentData().toInt());
+    QString path;
+    if (mode == sampling::BatchClipMode::kMatchedStudyArea) {
+        path = QFileDialog::getExistingDirectory(this, tr("选择研究区目录"),
+                                                 batch_study_area_line_edit_->text());
+    } else {
+        path = QFileDialog::getOpenFileName(
+            this, tr("选择研究区数据"), batch_study_area_line_edit_->text(),
+            tr("矢量数据 (*.shp *.gpkg *.geojson *.json);;所有文件 (*.*)"));
+    }
+    if (!path.isEmpty()) {
+        batch_study_area_line_edit_->setText(QFileInfo(path).absoluteFilePath());
+        CaptureBatchDefaults();
+    }
 }
 
-void RemoteSamplingValidator::
-AddBatchTaskRow(
-	const QString& input_path,
-	const QString& output_directory) {
-	if (batch_task_table_widget_ == nullptr) {
-		return;
-	}
-
-	const int task_id =
-		next_batch_task_id_++;
-
-	QString base_name =
-		QFileInfo(input_path)
-		.completeBaseName();
-
-	if (base_name.isEmpty()) {
-		base_name =
-			QStringLiteral("roi");
-	}
-
-	// B 的单任务调用总是生成 001_xxx_samples.csv。
-	// 因此用 A 的永久任务编号创建独立目录，避免输出覆盖。
-	const QString task_directory_name =
-		QStringLiteral("task_%1")
-		.arg(
-			task_id,
-			6,
-			10,
-			QLatin1Char('0'));
-
-	const QString task_output_directory =
-		QDir(output_directory)
-		.filePath(task_directory_name);
-
-	const QString output_file_name =
-		QStringLiteral("001_%1_samples.csv")
-		.arg(base_name);
-
-	const QString output_path =
-		QDir(task_output_directory)
-		.filePath(output_file_name);
-
-	const int row =
-		batch_task_table_widget_->rowCount();
-
-	batch_task_table_widget_->
-		insertRow(row);
-
-	auto* id_item =
-		new QTableWidgetItem(
-			QString::number(task_id));
-
-	id_item->setTextAlignment(
-		Qt::AlignCenter);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskIdColumn,
-		id_item);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskTypeColumn,
-		new QTableWidgetItem(
-			tr("研究区抽样")));
-
-	auto* input_item =
-		new QTableWidgetItem(input_path);
-
-	input_item->setToolTip(input_path);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskInputColumn,
-		input_item);
-
-	auto* output_item =
-		new QTableWidgetItem(output_path);
-
-	output_item->setToolTip(output_path);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskOutputColumn,
-		output_item);
-
-	auto* status_item =
-		new QTableWidgetItem();
-
-	status_item->setTextAlignment(
-		Qt::AlignCenter);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskStatusColumn,
-		status_item);
-
-	auto* progress_item =
-		new QTableWidgetItem();
-
-	progress_item->setTextAlignment(
-		Qt::AlignCenter);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskProgressColumn,
-		progress_item);
-
-	auto* sample_count_item =
-		new QTableWidgetItem();
-
-	sample_count_item->setTextAlignment(
-		Qt::AlignCenter);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskSampleCountColumn,
-		sample_count_item);
-
-	auto* completion_time_item =
-		new QTableWidgetItem();
-
-	completion_time_item->setTextAlignment(
-		Qt::AlignCenter);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskCompletionTimeColumn,
-		completion_time_item);
-
-	batch_task_table_widget_->setItem(
-		row,
-		kBatchTaskErrorColumn,
-		new QTableWidgetItem());
-
-	SetBatchTaskStatus(
-		row,
-		sampling::BatchTaskStatus::kQueued,
-		0,
-		QString());
+void RemoteSamplingValidator::HandleBrowseBatchOutputDirectory() {
+    const QString path = QFileDialog::getExistingDirectory(
+        this, tr("选择输出目录"), batch_output_directory_line_edit_->text());
+    if (!path.isEmpty()) {
+        batch_output_directory_line_edit_->setText(QDir(path).absolutePath());
+        CaptureBatchDefaults();
+    }
 }
 
-int RemoteSamplingValidator::
-FindBatchTaskRow(
-	int task_id) const {
-	if (batch_task_table_widget_ == nullptr) {
-		return -1;
-	}
-
-	for (int row = 0;
-		row < batch_task_table_widget_->rowCount();
-		++row) {
-		const QTableWidgetItem* id_item =
-			batch_task_table_widget_->item(
-				row,
-				kBatchTaskIdColumn);
-
-		if (id_item != nullptr &&
-			id_item->text().toInt() == task_id) {
-			return row;
-		}
-	}
-
-	return -1;
+void RemoteSamplingValidator::UpdateBatchOperationControls() {
+    if (batch_operation_combo_box_ == nullptr) {
+        return;
+    }
+    const auto operation = static_cast<sampling::BatchOperation>(
+        batch_operation_combo_box_->currentData().toInt());
+    const auto type = static_cast<sampling::BatchDatasetType>(
+        batch_dataset_type_combo_box_->currentData().toInt());
+    if (operation == sampling::BatchOperation::kSample) {
+        const int index = batch_dataset_type_combo_box_->findData(
+            static_cast<int>(sampling::BatchDatasetType::kRaster));
+        batch_dataset_type_combo_box_->setCurrentIndex(index);
+    } else if (operation == sampling::BatchOperation::kAccuracyReport) {
+        const int index = batch_dataset_type_combo_box_->findData(
+            static_cast<int>(sampling::BatchDatasetType::kCsv));
+        batch_dataset_type_combo_box_->setCurrentIndex(index);
+    }
+    const bool needs_target = operation == sampling::BatchOperation::kReproject
+                              || operation == sampling::BatchOperation::kProcess;
+    const bool needs_output = operation != sampling::BatchOperation::kImport;
+    batch_target_crs_combo_box_->setEnabled(needs_target && !is_batch_running_);
+    batch_resampling_combo_box_->setEnabled(
+        type == sampling::BatchDatasetType::kRaster && needs_target
+        && !is_batch_running_);
+    const bool needs_study_area = operation == sampling::BatchOperation::kClip
+        || operation == sampling::BatchOperation::kSample
+        || batch_clip_mode_combo_box_->currentData().toInt()
+               != static_cast<int>(sampling::BatchClipMode::kNone);
+    batch_study_area_line_edit_->setEnabled(needs_study_area && !is_batch_running_);
+    browse_batch_study_area_button_->setEnabled(needs_study_area && !is_batch_running_);
+    batch_output_directory_line_edit_->setEnabled(
+        needs_output && !is_batch_running_);
+    browse_batch_output_directory_button_->setEnabled(
+        needs_output && !is_batch_running_);
+    CaptureBatchDefaults();
 }
 
-sampling::BatchTaskStatus
-RemoteSamplingValidator::
-BatchTaskStatusAt(
-	int row) const {
-	if (batch_task_table_widget_ == nullptr ||
-		row < 0 ||
-		row >=
-		batch_task_table_widget_->rowCount()) {
-		return sampling::BatchTaskStatus::kFailed;
-	}
-
-	const QTableWidgetItem* status_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskStatusColumn);
-
-	if (status_item == nullptr) {
-		return sampling::BatchTaskStatus::kFailed;
-	}
-
-	return static_cast<
-		sampling::BatchTaskStatus>(
-			status_item->data(
-				kBatchTaskStatusRole)
-			.toInt());
+void RemoteSamplingValidator::HandleAddBatchTasks() {
+    if (is_batch_running_) {
+        return;
+    }
+    const auto type = static_cast<sampling::BatchDatasetType>(
+        batch_dataset_type_combo_box_->currentData().toInt());
+    const auto operation = static_cast<sampling::BatchOperation>(
+        batch_operation_combo_box_->currentData().toInt());
+    QString filter;
+    if (type == sampling::BatchDatasetType::kRaster) {
+        filter = tr("栅格数据 (*.tif *.tiff);;所有文件 (*.*)");
+    } else if (type == sampling::BatchDatasetType::kVector) {
+        filter = tr("矢量数据 (*.shp *.gpkg *.geojson *.json);;所有文件 (*.*)");
+    } else {
+        filter = tr("CSV 文件 (*.csv);;所有文件 (*.*)");
+    }
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this, tr("添加批处理输入"), QString(), filter);
+    if (paths.isEmpty()) {
+        return;
+    }
+    if (operation != sampling::BatchOperation::kImport &&
+        batch_output_directory_line_edit_->text().trimmed().isEmpty()) {
+        HandleBrowseBatchOutputDirectory();
+    }
+    const QString output_directory =
+        batch_output_directory_line_edit_->text().trimmed();
+    if (operation != sampling::BatchOperation::kImport &&
+        output_directory.isEmpty()) {
+        return;
+    }
+    for (const QString& path : paths) {
+        AddBatchTaskRow(QFileInfo(path).absoluteFilePath(), output_directory);
+    }
+    CaptureBatchDefaults();
+    UpdateBatchButtons();
 }
 
-QString RemoteSamplingValidator::
-BatchTaskStatusText(
-	sampling::BatchTaskStatus status) const {
-	switch (status) {
-	case sampling::BatchTaskStatus::kQueued:
-		return tr("排队");
-
-	case sampling::BatchTaskStatus::kRunning:
-		return tr("运行");
-
-	case sampling::BatchTaskStatus::kCompleted:
-		return tr("成功");
-
-	case sampling::BatchTaskStatus::kFailed:
-		return tr("失败");
-	}
-
-	return tr("未知");
+void RemoteSamplingValidator::AddBatchTaskRow(
+    const QString& input_path, const QString& output_directory) {
+    const int id = next_batch_task_id_++;
+    const auto operation = static_cast<sampling::BatchOperation>(
+        batch_operation_combo_box_->currentData().toInt());
+    const auto type = static_cast<sampling::BatchDatasetType>(
+        batch_dataset_type_combo_box_->currentData().toInt());
+    QString output_path;
+    if (operation != sampling::BatchOperation::kImport) {
+        if (operation == sampling::BatchOperation::kSample
+            || operation == sampling::BatchOperation::kAccuracyReport) {
+            output_path = QDir(output_directory).filePath(
+                QStringLiteral("job_%1").arg(id, 6, 10, QLatin1Char('0')));
+        } else {
+            output_path = QDir(output_directory).filePath(
+                QStringLiteral("%1_%2.%3")
+                    .arg(QFileInfo(input_path).completeBaseName())
+                    .arg(OperationText(operation).toLower())
+                    .arg(OutputExtension(type)));
+        }
+    }
+    const int row = batch_task_table_widget_->rowCount();
+    batch_task_table_widget_->insertRow(row);
+    auto* id_item = new QTableWidgetItem(QString::number(id));
+    id_item->setTextAlignment(Qt::AlignCenter);
+    batch_task_table_widget_->setItem(row, kBatchTaskIdColumn, id_item);
+    auto* operation_item = new QTableWidgetItem(OperationText(operation));
+    operation_item->setData(kBatchOperationRole, static_cast<int>(operation));
+    operation_item->setData(kBatchDatasetTypeRole, static_cast<int>(type));
+    operation_item->setData(kBatchSourceCrsRole,
+                            EffectiveCrs(batch_source_crs_combo_box_));
+    operation_item->setData(kBatchTargetCrsRole,
+                            EffectiveCrs(batch_target_crs_combo_box_));
+    operation_item->setData(kBatchClipModeRole,
+                            batch_clip_mode_combo_box_->currentData());
+    operation_item->setData(kBatchStudyAreaRole,
+                            batch_study_area_line_edit_->text().trimmed());
+    operation_item->setData(kBatchResamplingRole,
+                            batch_resampling_combo_box_->currentData());
+    batch_task_table_widget_->setItem(row, kBatchTaskTypeColumn, operation_item);
+    auto* input_item = new QTableWidgetItem(input_path);
+    input_item->setToolTip(input_path);
+    batch_task_table_widget_->setItem(row, kBatchTaskInputColumn, input_item);
+    auto* output_item = new QTableWidgetItem(output_path);
+    output_item->setToolTip(output_path);
+    batch_task_table_widget_->setItem(row, kBatchTaskOutputColumn, output_item);
+    for (int column : {kBatchTaskStatusColumn, kBatchTaskProgressColumn,
+                       kBatchTaskSampleCountColumn,
+                       kBatchTaskCompletionTimeColumn, kBatchTaskErrorColumn}) {
+        batch_task_table_widget_->setItem(row, column, new QTableWidgetItem());
+    }
+    SetBatchTaskStatus(row, sampling::BatchJobStatus::kQueued, 0, QString());
 }
 
-void RemoteSamplingValidator::
-SetBatchTaskStatus(
-	int row,
-	sampling::BatchTaskStatus status,
-	int progress,
-	const QString& error_message) {
-	if (batch_task_table_widget_ == nullptr ||
-		row < 0 ||
-		row >= batch_task_table_widget_->rowCount()) {
-		return;
-	}
-
-	QTableWidgetItem* status_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskStatusColumn);
-
-	QTableWidgetItem* progress_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskProgressColumn);
-
-	QTableWidgetItem* error_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskErrorColumn);
-
-	if (status_item == nullptr ||
-		progress_item == nullptr ||
-		error_item == nullptr) {
-		return;
-	}
-
-	const bool status_was_initialized =
-		status_item->data(
-			kBatchTaskStatusRole)
-		.isValid();
-
-	const sampling::BatchTaskStatus current_status =
-		BatchTaskStatusAt(row);
-
-	// 迟到的排队事件不能把运行或完成任务改回排队。
-	// 失败任务重试时允许 Failed -> Queued。
-	if (status ==
-		sampling::BatchTaskStatus::kQueued &&
-		(current_status ==
-			sampling::BatchTaskStatus::kRunning ||
-			current_status ==
-			sampling::BatchTaskStatus::kCompleted)) {
-		return;
-	}
-
-	// 终态之后忽略迟到的运行事件。
-	if (status ==
-		sampling::BatchTaskStatus::kRunning &&
-		(current_status ==
-			sampling::BatchTaskStatus::kCompleted ||
-			current_status ==
-			sampling::BatchTaskStatus::kFailed)) {
-		return;
-	}
-
-	const int bounded_progress =
-		qBound(0, progress, 100);
-
-	const bool progress_was_initialized =
-		progress_item->data(
-			kBatchTaskProgressRole)
-		.isValid();
-
-	const int current_progress =
-		progress_item->data(
-			kBatchTaskProgressRole)
-		.toInt();
-
-	const int displayed_progress =
-		status == sampling::BatchTaskStatus::kQueued
-		? 0
-		: qMax(
-			current_progress,
-			bounded_progress);
-
-	if (!status_was_initialized ||
-		current_status != status) {
-		status_item->setData(
-			kBatchTaskStatusRole,
-			static_cast<int>(status));
-
-		status_item->setText(
-			BatchTaskStatusText(status));
-
-		status_item->setIcon(
-			BatchTaskStatusIcon(
-				this,
-				status));
-
-		switch (status) {
-		case sampling::BatchTaskStatus::kQueued:
-			status_item->setToolTip(
-				tr("排队｜等待开始批处理"));
-			break;
-
-		case sampling::BatchTaskStatus::kRunning:
-			status_item->setToolTip(
-				tr("运行｜正在执行当前任务"));
-			break;
-
-		case sampling::BatchTaskStatus::kCompleted:
-			status_item->setToolTip(
-				tr("成功｜任务已完成"));
-			break;
-
-		case sampling::BatchTaskStatus::kFailed:
-			status_item->setToolTip(
-				tr("失败｜选择此行后可查看错误或重试"));
-			break;
-		}
-	}
-
-	if (!progress_was_initialized ||
-		current_progress != displayed_progress) {
-		progress_item->setData(
-			kBatchTaskProgressRole,
-			displayed_progress);
-
-		// Delegate 会把该文字绘制到紧凑进度条内；
-		// DisplayRole 同时为辅助功能保留百分比信息。
-		progress_item->setText(
-			tr("%1%")
-			.arg(displayed_progress));
-	}
-
-	if (error_item->text() != error_message) {
-		error_item->setText(error_message);
-		error_item->setToolTip(error_message);
-
-		error_item->setIcon(
-			error_message.isEmpty()
-			? QIcon()
-			: style()->standardIcon(
-				QStyle::SP_MessageBoxCritical));
-	}
-
-	// 不在每次进度回调中扫描整张表。
-	// 汇总和按钮状态由状态跃迁调用点统一刷新。
+int RemoteSamplingValidator::FindBatchTaskRow(int task_id) const {
+    if (batch_task_table_widget_ == nullptr) {
+        return -1;
+    }
+    for (int row = 0; row < batch_task_table_widget_->rowCount(); ++row) {
+        const QTableWidgetItem* item =
+            batch_task_table_widget_->item(row, kBatchTaskIdColumn);
+        if (item != nullptr && item->text().toInt() == task_id) {
+            return row;
+        }
+    }
+    return -1;
 }
 
-void RemoteSamplingValidator::
-ApplyBatchTaskResult(
-	int row,
-	bool completed,
-	const QString& output_path,
-	int sample_count,
-	const QString& completion_time,
-	const QString& error_message) {
-	if (batch_task_table_widget_ == nullptr ||
-		row < 0 ||
-		row >=
-		batch_task_table_widget_->rowCount()) {
-		return;
-	}
-
-	QTableWidgetItem* output_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskOutputColumn);
-
-	QTableWidgetItem* sample_count_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskSampleCountColumn);
-
-	QTableWidgetItem* completion_time_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskCompletionTimeColumn);
-
-	if (output_item == nullptr ||
-		sample_count_item == nullptr ||
-		completion_time_item == nullptr) {
-		return;
-	}
-
-	// B 返回的路径才是真实生成路径。
-	output_item->setText(output_path);
-	output_item->setToolTip(output_path);
-
-	sample_count_item->setText(
-		QString::number(
-			qMax(0, sample_count)));
-
-	completion_time_item->setText(
-		completion_time);
-
-	SetBatchTaskStatus(
-		row,
-		completed
-		? sampling::BatchTaskStatus::kCompleted
-		: sampling::BatchTaskStatus::kFailed,
-		100,
-		error_message);
-
-	UpdateBatchButtons();
+sampling::BatchJobStatus RemoteSamplingValidator::BatchTaskStatusAt(int row) const {
+    if (batch_task_table_widget_ == nullptr || row < 0
+        || row >= batch_task_table_widget_->rowCount()) {
+        return sampling::BatchJobStatus::kFailed;
+    }
+    const QTableWidgetItem* item =
+        batch_task_table_widget_->item(row, kBatchTaskStatusColumn);
+    return item == nullptr
+        ? sampling::BatchJobStatus::kFailed
+        : static_cast<sampling::BatchJobStatus>(
+              item->data(kBatchTaskStatusRole).toInt());
 }
 
-void RemoteSamplingValidator::
-HandleRemoveBatchTask() {
-	if (batch_task_table_widget_ == nullptr) {
-		return;
-	}
-
-	const int row =
-		batch_task_table_widget_->currentRow();
-
-	if (row < 0) {
-		return;
-	}
-
-	const sampling::BatchTaskStatus status =
-		BatchTaskStatusAt(row);
-
-	if (status !=
-		sampling::BatchTaskStatus::kQueued &&
-		status !=
-		sampling::BatchTaskStatus::kFailed) {
-		QMessageBox::warning(
-			this,
-			tr("不能移除任务"),
-			tr("只能移除排队或失败任务。"));
-
-		return;
-	}
-
-	batch_task_table_widget_->removeRow(row);
-	UpdateBatchButtons();
+QString RemoteSamplingValidator::BatchTaskStatusText(
+    sampling::BatchJobStatus status) const {
+    switch (status) {
+    case sampling::BatchJobStatus::kQueued: return tr("等待中");
+    case sampling::BatchJobStatus::kRunning: return tr("运行中");
+    case sampling::BatchJobStatus::kCompleted: return tr("已完成");
+    case sampling::BatchJobStatus::kFailed: return tr("失败");
+    case sampling::BatchJobStatus::kCancelled: return tr("已取消");
+    }
+    return tr("未知");
 }
 
-void RemoteSamplingValidator::
-HandleClearQueuedBatchTasks() {
-	if (batch_task_table_widget_ == nullptr ||
-		is_batch_running_) {
-		return;
-	}
-
-	int queued_count = 0;
-
-	for (int row = 0;
-		row < batch_task_table_widget_->rowCount();
-		++row) {
-		if (BatchTaskStatusAt(row) ==
-			sampling::BatchTaskStatus::kQueued) {
-			++queued_count;
-		}
-	}
-
-	if (queued_count == 0) {
-		return;
-	}
-
-	QMessageBox confirmation_dialog(
-		QMessageBox::Warning,
-		tr("清空排队任务"),
-		tr("将从队列中移除 %1 条尚未运行的任务。\n"
-			"成功、失败和正在运行的记录不会被删除。\n\n"
-			"此操作无法撤销。")
-		.arg(queued_count),
-		QMessageBox::NoButton,
-		this);
-
-	auto* clear_button =
-		confirmation_dialog.addButton(
-			tr("清空任务"),
-			QMessageBox::DestructiveRole);
-
-	auto* cancel_button =
-		confirmation_dialog.addButton(
-			tr("取消"),
-			QMessageBox::RejectRole);
-
-	UiTheme::SetControlRole(
-		clear_button,
-		UiTheme::ControlRole::kDanger);
-
-	confirmation_dialog.setDefaultButton(
-		cancel_button);
-
-	confirmation_dialog.setEscapeButton(
-		cancel_button);
-
-	confirmation_dialog.exec();
-
-	if (confirmation_dialog.clickedButton() !=
-		clear_button) {
-		return;
-	}
-
-	batch_task_table_widget_->setUpdatesEnabled(false);
-
-	// 从后向前删除，避免前面的行号发生变化。
-	for (int row =
-		batch_task_table_widget_->rowCount() - 1;
-		row >= 0;
-		--row) {
-		if (BatchTaskStatusAt(row) ==
-			sampling::BatchTaskStatus::kQueued) {
-			batch_task_table_widget_->
-				removeRow(row);
-		}
-	}
-
-	batch_task_table_widget_->setUpdatesEnabled(true);
-	batch_task_table_widget_->viewport()->update();
-
-	// 不重置 next_batch_task_id_，保证后续编号不重复。
-	UpdateBatchButtons();
-
-	statusBar()->showMessage(
-		tr("已清空 %1 条排队任务")
-		.arg(queued_count),
-		5000);
+void RemoteSamplingValidator::SetBatchTaskStatus(
+    int row, sampling::BatchJobStatus status, int progress,
+    const QString& error_message) {
+    if (row < 0 || row >= batch_task_table_widget_->rowCount()) {
+        return;
+    }
+    QTableWidgetItem* status_item =
+        batch_task_table_widget_->item(row, kBatchTaskStatusColumn);
+    QTableWidgetItem* progress_item =
+        batch_task_table_widget_->item(row, kBatchTaskProgressColumn);
+    QTableWidgetItem* error_item =
+        batch_task_table_widget_->item(row, kBatchTaskErrorColumn);
+    status_item->setData(kBatchTaskStatusRole, static_cast<int>(status));
+    status_item->setText(BatchTaskStatusText(status));
+    status_item->setIcon(StatusIcon(this, status));
+    const int bounded = status == sampling::BatchJobStatus::kQueued
+        ? 0 : qBound(0, progress, 100);
+    progress_item->setData(kBatchTaskProgressRole, bounded);
+    progress_item->setText(QStringLiteral("%1%").arg(bounded));
+    error_item->setText(error_message);
+    error_item->setToolTip(error_message);
 }
 
-void RemoteSamplingValidator::
-HandleStartBatchTasks() {
-	if (is_batch_running_ ||
-		batch_thread_ != nullptr ||
-		batch_task_table_widget_ == nullptr) {
-		return;
-	}
-
-	sampling::SamplingParameters parameters;
-	QStringList errors;
-	QHash<QWidget*, QStringList> field_errors;
-
-	// 批处理不要求预览，也不要求当前单研究区已经加载。
-	if (!ValidateSamplingParameters(
-		&parameters,
-		&errors,
-		false,
-		false,
-		&field_errors)) {
-		ApplySamplingFieldErrors(field_errors);
-
-		if (sampling_error_label_ != nullptr) {
-			sampling_error_label_->setText(
-				tr("[批处理参数无效] 请修正：\n• %1")
-				.arg(errors.join(
-					QStringLiteral("\n• "))));
-
-			UiTheme::SetFeedbackState(
-				sampling_error_label_,
-				UiTheme::FeedbackState::kError);
-		}
-
-		if (task_tab_widget_ != nullptr &&
-			sampling_design_page_index_ >= 0) {
-			task_tab_widget_->setCurrentIndex(
-				sampling_design_page_index_);
-		}
-
-		FocusFirstInvalidSamplingField(
-			field_errors);
-
-		AppendLog(
-			tr("[批处理][参数错误] %1")
-			.arg(errors.join(
-				QStringLiteral("；"))));
-
-		statusBar()->showMessage(
-			tr("批处理参数无效，请修正标记字段"),
-			5000);
-
-		return;
-	}
-
-	const auto method =
-		static_cast<sampling::SamplingMethod>(
-			sampling_method_combo_box_->
-			currentData().toInt());
-
-	QVector<BatchWorkerTask> worker_tasks;
-
-	for (int row = 0;
-		row <
-		batch_task_table_widget_->rowCount();
-		++row) {
-		if (BatchTaskStatusAt(row) !=
-			sampling::BatchTaskStatus::kQueued) {
-			continue;
-		}
-
-		const QTableWidgetItem* id_item =
-			batch_task_table_widget_->item(
-				row,
-				kBatchTaskIdColumn);
-
-		const QTableWidgetItem* input_item =
-			batch_task_table_widget_->item(
-				row,
-				kBatchTaskInputColumn);
-
-		const QTableWidgetItem* output_item =
-			batch_task_table_widget_->item(
-				row,
-				kBatchTaskOutputColumn);
-
-		if (id_item == nullptr ||
-			input_item == nullptr ||
-			output_item == nullptr) {
-			continue;
-		}
-
-		BatchWorkerTask task;
-		task.task_id =
-			id_item->text().toInt();
-		task.input_path =
-			input_item->text();
-		task.planned_output_path =
-			output_item->text();
-		task.output_directory =
-			QFileInfo(
-				task.planned_output_path)
-			.absolutePath();
-
-		worker_tasks.append(task);
-	}
-
-	if (worker_tasks.isEmpty()) {
-		QMessageBox::information(
-			this,
-			tr("没有待执行任务"),
-			tr("当前没有处于排队状态的任务。"));
-
-		return;
-	}
-
-	// 工作线程只持有只读指针。
-	// 批处理期间禁止替换 raster_reader_。
-	const sampling::RasterReader* raster_reader =
-		raster_reader_.get();
-
-	is_batch_running_ = true;
-	UpdateBatchButtons();
-	RefreshSamplingDesign();
-
-	batch_thread_ =
-		QThread::create(
-			[this,
-			worker_tasks,
-			raster_reader,
-			method,
-			parameters]() {
-				for (
-					const BatchWorkerTask& task :
-					worker_tasks) {
-					// 中断只能发生在两条任务之间。
-					// 当前 B 的 Run() 内部不可取消。
-					if (QThread::currentThread()->
-						isInterruptionRequested()) {
-						break;
-					}
-
-					// 只把 GUI 修改排队回 GUI 线程。
-					QMetaObject::invokeMethod(
-						this,
-						[this, task]() {
-							statusBar()->showMessage(
-								tr("正在执行批处理任务 %1……")
-								.arg(task.task_id));
-
-							AppendLog(
-								tr("[批处理][任务 %1] "
-									"开始执行")
-								.arg(task.task_id));
-						},
-						Qt::QueuedConnection);
-
-					QVector<
-						sampling::BatchSamplingTask>
-						core_tasks;
-
-					// A 按任务 ID 逐条调用 B，便于单条失败后继续执行，
-					// 并为每条任务保留独立输出和错误详情。
-					const sampling::OperationResult result =
-						sampling::BatchSampler::Run(
-							raster_reader,
-							QStringList()
-							<< task.input_path,
-							task.output_directory,
-							method,
-							parameters,
-							&core_tasks,
-							[this, task](
-								const sampling::BatchSamplingTask&
-								progress_task) {
-									sampling::BatchTaskStatus ui_status =
-										progress_task.status;
-
-									int ui_progress =
-										qBound(
-											0,
-											progress_task.progress,
-											100);
-
-									// B 的 100% 终态先显示为运行 99%。
-									// A 完成输出回读校验后再提交最终完成/失败状态。
-									if (ui_status ==
-										sampling::BatchTaskStatus::
-										kCompleted ||
-										ui_status ==
-										sampling::BatchTaskStatus::
-										kFailed) {
-										ui_status =
-											sampling::BatchTaskStatus::
-											kRunning;
-
-										ui_progress =
-											qMin(ui_progress, 99);
-									}
-
-									QMetaObject::invokeMethod(
-										this,
-										[this,
-										task_id = task.task_id,
-										ui_status,
-										ui_progress]() {
-											const int row =
-												FindBatchTaskRow(
-													task_id);
-
-											if (row < 0) {
-												return;
-											}
-
-											const sampling::BatchTaskStatus
-												previous_status =
-												BatchTaskStatusAt(row);
-
-											SetBatchTaskStatus(
-												row,
-												ui_status,
-												ui_progress,
-												QString());
-
-											if (previous_status != ui_status) {
-												UpdateBatchButtons();
-											}
-
-											if (ui_status ==
-												sampling::BatchTaskStatus::
-												kRunning) {
-												statusBar()->showMessage(
-													tr("任务 %1：%2%")
-													.arg(task_id)
-													.arg(ui_progress));
-											}
-										},
-										Qt::QueuedConnection);
-							});
-
-					bool completed = false;
-					int sample_count = 0;
-
-					QString output_path =
-						task.planned_output_path;
-
-					QString error_message;
-
-					if (!core_tasks.isEmpty()) {
-						const sampling::
-							BatchSamplingTask&
-							core_task =
-							core_tasks.first();
-
-						completed =
-							core_task.status ==
-							sampling::
-							BatchTaskStatus::
-							kCompleted;
-
-						sample_count =
-							core_task.sample_count;
-
-						if (!core_task.output_path
-							.isEmpty()) {
-							output_path =
-								core_task.output_path;
-						}
-
-						error_message =
-							core_task.error_message;
-					}
-					if (completed) {
-						QVector<sampling::Sample>
-							verified_samples;
-
-						const sampling::OperationResult
-							verification_result =
-							sampling::SampleIo::ImportCsv(
-								output_path,
-								&verified_samples);
-
-						if (!verification_result.ok) {
-							completed = false;
-
-							error_message =
-								tr("输出文件回读校验失败：%1")
-								.arg(
-									verification_result.message);
-						}
-						else if (verified_samples.size() !=
-							sample_count) {
-							completed = false;
-
-							error_message =
-								tr("输出样本数不一致："
-									"B 返回 %1，文件实际包含 %2。")
-								.arg(sample_count)
-								.arg(verified_samples.size());
-						}
-						else {
-							QString validation_error;
-
-							if (!ValidateGeneratedSamples(
-								method,
-								verified_samples,
-								&validation_error)) {
-								completed = false;
-
-								error_message =
-									tr("输出样本内容无效：%1")
-									.arg(validation_error);
-							}
-						}
-					}
-					if (!completed &&
-						error_message.isEmpty()) {
-						error_message =
-							result.message.isEmpty()
-							? tr("批处理失败，"
-								"B 未返回错误信息。")
-							: result.message;
-					}
-
-					const QString completion_time =
-						FormatLocalDateTime(
-							QDateTime::currentDateTime(),
-							QStringLiteral("-"));
-
-					QMetaObject::invokeMethod(
-						this,
-						[this,
-						task,
-						completed,
-						output_path,
-						sample_count,
-						completion_time,
-						error_message]() {
-							const int row =
-								FindBatchTaskRow(
-									task.task_id);
-
-							if (row < 0) {
-								AppendLog(
-									tr("[批处理][内部错误] "
-										"找不到任务 %1 对应的表格行")
-									.arg(task.task_id));
-
-								return;
-							}
-
-							ApplyBatchTaskResult(
-								row,
-								completed,
-								output_path,
-								sample_count,
-								completion_time,
-								error_message);
-
-							if (completed) {
-								statusBar()->showMessage(
-									tr("任务 %1 完成，"
-										"样本数 %2")
-									.arg(task.task_id)
-									.arg(sample_count),
-									5000);
-
-								AppendLog(
-									tr("[批处理][任务 %1] "
-										"完成；样本数=%2；"
-										"输出=%3")
-									.arg(task.task_id)
-									.arg(sample_count)
-									.arg(output_path));
-							}
-							else {
-								statusBar()->showMessage(
-									tr("任务 %1 失败，"
-										"继续执行后续任务")
-									.arg(task.task_id),
-									5000);
-
-								AppendLog(
-									tr("[批处理][任务 %1]"
-										"[错误] %2")
-									.arg(task.task_id)
-									.arg(error_message));
-							}
-						},
-						Qt::QueuedConnection);
-				}
-			});
-
-	QThread* const started_thread =
-		batch_thread_;
-
-	started_thread->setObjectName(
-		"batch_sampling_thread");
-
-	// 让主窗口最终拥有线程对象。
-	// 析构前仍然必须先 wait()。
-	started_thread->setParent(this);
-
-	connect(
-		started_thread,
-		&QThread::finished,
-		this,
-		[this, started_thread]() {
-			if (batch_thread_ !=
-				started_thread) {
-				return;
-			}
-
-			batch_thread_ = nullptr;
-			is_batch_running_ = false;
-
-			UpdateBatchButtons();
-			RefreshSamplingDesign();
-
-			statusBar()->showMessage(
-				tr("批处理队列执行结束"),
-				5000);
-
-			started_thread->deleteLater();
-		});
-
-	started_thread->start();
+void RemoteSamplingValidator::ApplyBatchTaskResult(
+    int row, sampling::BatchJobStatus status, const QString& output_path,
+    int sample_count, const QString& completion_time,
+    const QString& error_message) {
+    QTableWidgetItem* output =
+        batch_task_table_widget_->item(row, kBatchTaskOutputColumn);
+    output->setText(output_path);
+    output->setToolTip(output_path);
+    batch_task_table_widget_->item(row, kBatchTaskSampleCountColumn)
+        ->setText(QString::number(qMax(0, sample_count)));
+    batch_task_table_widget_->item(row, kBatchTaskCompletionTimeColumn)
+        ->setText(completion_time);
+    SetBatchTaskStatus(row, status, 100, error_message);
+    UpdateBatchButtons();
 }
 
-void RemoteSamplingValidator::
-HandleRetryFailedBatchTasks() {
-	if (batch_task_table_widget_ == nullptr ||
-		is_batch_running_) {
-		return;
-	}
-
-	bool has_retried_task = false;
-
-	for (int row = 0;
-		row <
-		batch_task_table_widget_->rowCount();
-		++row) {
-		if (BatchTaskStatusAt(row) !=
-			sampling::BatchTaskStatus::kFailed) {
-			continue;
-		}
-
-		QTableWidgetItem* sample_count_item =
-			batch_task_table_widget_->item(
-				row,
-				kBatchTaskSampleCountColumn);
-
-		QTableWidgetItem* completion_time_item =
-			batch_task_table_widget_->item(
-				row,
-				kBatchTaskCompletionTimeColumn);
-
-		if (sample_count_item != nullptr) {
-			sample_count_item->setText(
-				QString());
-		}
-
-		if (completion_time_item != nullptr) {
-			completion_time_item->setText(
-				QString());
-		}
-
-		// 先明确恢复成排队状态，再重新开始执行。
-		// 输出路径继续保留。
-		SetBatchTaskStatus(
-			row,
-			sampling::BatchTaskStatus::kQueued,
-			0,
-			QString());
-
-		has_retried_task = true;
-	}
-
-	if (has_retried_task) {
-		UpdateBatchButtons();
-		HandleStartBatchTasks();
-	}
+void RemoteSamplingValidator::HandleRemoveBatchTask() {
+    const int row = batch_task_table_widget_->currentRow();
+    if (row < 0 || is_batch_running_) {
+        return;
+    }
+    const auto status = BatchTaskStatusAt(row);
+    if (status == sampling::BatchJobStatus::kQueued
+        || status == sampling::BatchJobStatus::kFailed
+        || status == sampling::BatchJobStatus::kCancelled) {
+        batch_task_table_widget_->removeRow(row);
+        UpdateBatchButtons();
+    }
 }
 
-void RemoteSamplingValidator::
-HandleShowBatchError() {
-	if (batch_task_table_widget_ == nullptr) {
-		return;
-	}
-
-	const int row =
-		batch_task_table_widget_->currentRow();
-
-	if (row < 0) {
-		return;
-	}
-
-	const QTableWidgetItem* error_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskErrorColumn);
-
-	if (error_item == nullptr) {
-		QMessageBox::information(
-			this,
-			tr("错误详情"),
-			tr("所选任务没有错误信息。"));
-
-		return;
-	}
-
-	const QString error_text =
-		error_item->text();
-
-	if (error_text.isEmpty()) {
-		QMessageBox::information(
-			this,
-			tr("错误详情"),
-			tr("所选任务没有错误信息。"));
-
-		return;
-	}
-
-	const QTableWidgetItem* task_id_item =
-		batch_task_table_widget_->item(
-			row,
-			kBatchTaskIdColumn);
-
-	const QString task_id =
-		task_id_item == nullptr
-		? tr("未知")
-		: task_id_item->text();
-
-	QDialog error_dialog(this);
-
-	error_dialog.setWindowTitle(
-		tr("任务 %1 的错误详情")
-		.arg(task_id));
-
-	error_dialog.resize(760, 420);
-	error_dialog.setMinimumSize(560, 300);
-	error_dialog.setSizeGripEnabled(true);
-	error_dialog.setWindowFlags(
-		error_dialog.windowFlags() |
-		Qt::WindowMaximizeButtonHint);
-
-	auto* dialog_layout =
-		new QVBoxLayout(&error_dialog);
-
-	auto* prompt_label =
-		new QLabel(
-			tr("以下为完整错误内容。"
-				"可使用 Ctrl+A、Ctrl+C，"
-				"或点击“复制全部”。"),
-			&error_dialog);
-
-	prompt_label->setWordWrap(true);
-
-	UiTheme::SetTextRole(
-		prompt_label,
-		UiTheme::TextRole::kSecondary);
-
-	auto* error_text_edit =
-		new QPlainTextEdit(
-			&error_dialog);
-
-	error_text_edit->setObjectName(
-		"batch_error_text_edit");
-
-	error_text_edit->setAccessibleName(
-		tr("完整错误内容"));
-
-	error_text_edit->setReadOnly(true);
-
-	error_text_edit->setLineWrapMode(
-		QPlainTextEdit::NoWrap);
-
-	// setPlainText 不做截断。
-	error_text_edit->setPlainText(
-		error_text);
-
-	auto* button_box =
-		new QDialogButtonBox(
-			&error_dialog);
-
-	auto* copy_button =
-		button_box->addButton(
-			tr("复制全部"),
-			QDialogButtonBox::ActionRole);
-
-	auto* close_button =
-		button_box->addButton(
-			tr("关闭"),
-			QDialogButtonBox::AcceptRole);
-
-	UiTheme::SetControlRole(
-		copy_button,
-		UiTheme::ControlRole::kSecondary);
-
-	button_box->setFocusProxy(
-		close_button);
-
-	connect(
-		copy_button,
-		&QPushButton::clicked,
-		&error_dialog,
-		[this, copy_button, error_text]() {
-			QApplication::clipboard()->setText(
-				error_text);
-
-			copy_button->setText(
-				tr("已复制"));
-		});
-
-	connect(
-		button_box,
-		&QDialogButtonBox::accepted,
-		&error_dialog,
-		&QDialog::accept);
-
-	dialog_layout->addWidget(
-		prompt_label);
-
-	dialog_layout->addWidget(
-		error_text_edit,
-		1);
-
-	dialog_layout->addWidget(
-		button_box);
-
-	error_text_edit->setFocus();
-	error_dialog.exec();
+void RemoteSamplingValidator::HandleClearQueuedBatchTasks() {
+    if (is_batch_running_) {
+        return;
+    }
+    for (int row = batch_task_table_widget_->rowCount() - 1; row >= 0; --row) {
+        if (BatchTaskStatusAt(row) == sampling::BatchJobStatus::kQueued) {
+            batch_task_table_widget_->removeRow(row);
+        }
+    }
+    UpdateBatchButtons();
 }
 
-void RemoteSamplingValidator::
-UpdateBatchButtons() {
-	if (batch_task_table_widget_ == nullptr) {
-		return;
-	}
+bool RemoteSamplingValidator::BuildBatchRequests(
+    QVector<sampling::BatchJobRequest>* requests,
+    QString* error_message) const {
+    if (requests == nullptr) {
+        return false;
+    }
+    requests->clear();
+    // Index each matched-study-area directory once. Case-folded base names make
+    // matching deterministic on Windows, and duplicates are rejected before
+    // any worker can create output.
+    QHash<QString, QHash<QString, QStringList>> matched_areas_by_directory;
+    for (int row = 0; row < batch_task_table_widget_->rowCount(); ++row) {
+        if (BatchTaskStatusAt(row) != sampling::BatchJobStatus::kQueued) {
+            continue;
+        }
+        sampling::BatchJobRequest request;
+        const QTableWidgetItem* settings =
+            batch_task_table_widget_->item(row, kBatchTaskTypeColumn);
+        request.id = batch_task_table_widget_->item(row, kBatchTaskIdColumn)
+                         ->text().toInt();
+        request.operation = static_cast<sampling::BatchOperation>(
+            settings->data(kBatchOperationRole).toInt());
+        request.dataset_type = static_cast<sampling::BatchDatasetType>(
+            settings->data(kBatchDatasetTypeRole).toInt());
+        request.input_path =
+            batch_task_table_widget_->item(row, kBatchTaskInputColumn)->text();
+        request.output_path =
+            batch_task_table_widget_->item(row, kBatchTaskOutputColumn)->text();
+        request.source_crs = settings->data(kBatchSourceCrsRole).toString();
+        request.target_crs = settings->data(kBatchTargetCrsRole).toString();
+        request.clip_mode = static_cast<sampling::BatchClipMode>(
+            settings->data(kBatchClipModeRole).toInt());
+        request.resampling = static_cast<sampling::RasterResampling>(
+            settings->data(kBatchResamplingRole).toInt());
+        request.raster_content = request.resampling
+                == sampling::RasterResampling::kNearest
+            ? sampling::RasterContentType::kClassification
+            : sampling::RasterContentType::kContinuous;
+        request.study_area_path = settings->data(kBatchStudyAreaRole).toString();
+        if (request.clip_mode == sampling::BatchClipMode::kMatchedStudyArea) {
+            const QString directory_key =
+                QDir(request.study_area_path).absolutePath().toCaseFolded();
+            if (!matched_areas_by_directory.contains(directory_key)) {
+                QHash<QString, QStringList> index;
+                const QFileInfoList files = QDir(request.study_area_path).entryInfoList(
+                    {QStringLiteral("*.shp"), QStringLiteral("*.gpkg"),
+                     QStringLiteral("*.geojson"), QStringLiteral("*.json")},
+                    QDir::Files | QDir::Readable, QDir::Name);
+                for (const QFileInfo& file : files) {
+                    const QString key =
+                        file.completeBaseName().trimmed().toCaseFolded();
+                    if (!key.isEmpty()) {
+                        index[key].push_back(file.absoluteFilePath());
+                    }
+                }
+                for (auto it = index.cbegin(); it != index.cend(); ++it) {
+                    if (it.value().size() != 1) {
+                        if (error_message != nullptr) {
+                            *error_message =
+                                tr("研究区匹配键重复：%1")
+                                    .arg(it.key());
+                        }
+                        return false;
+                    }
+                }
+                matched_areas_by_directory.insert(directory_key, index);
+            }
+            const QString key = QFileInfo(request.input_path)
+                                    .completeBaseName().trimmed().toCaseFolded();
+            const QStringList matches =
+                matched_areas_by_directory.value(directory_key).value(key);
+            if (matches.size() != 1) {
+                if (error_message != nullptr) {
+                    *error_message = tr("输入 %1 必须且只能匹配一个研究区")
+                                         .arg(QFileInfo(request.input_path).fileName());
+                }
+                return false;
+            }
+            request.study_area_path = matches.front();
+        }
+        requests->push_back(request);
+    }
+    return remote_sampling_validator_internal::ValidateUniqueBatchOutputPaths(
+        *requests, error_message);
+}
 
-	const int total_count =
-		batch_task_table_widget_->rowCount();
+void RemoteSamplingValidator::HandleStartBatchTasks() {
+    if (is_batch_running_ || batch_job_runner_ == nullptr) {
+        return;
+    }
+    QVector<sampling::BatchJobRequest> requests;
+    QString error;
+    if (!BuildBatchRequests(&requests, &error)) {
+        QMessageBox::warning(this, tr("批处理预检失败"), error);
+        return;
+    }
+    if (requests.isEmpty()) {
+        return;
+    }
+    bool has_sampling = false;
+    for (const auto& request : requests) {
+        has_sampling = has_sampling
+            || request.operation == sampling::BatchOperation::kSample;
+    }
+    if (has_sampling) {
+        sampling::SamplingParameters parameters;
+        QStringList errors;
+        QHash<QWidget*, QStringList> field_errors;
+        if (!ValidateSamplingParameters(&parameters, &errors, false, false,
+                                        &field_errors)) {
+            QMessageBox::warning(this, tr("抽样参数无效"),
+                                 errors.join(QStringLiteral("\n")));
+            return;
+        }
+        const auto method = static_cast<sampling::SamplingMethod>(
+            sampling_method_combo_box_->currentData().toInt());
+        for (auto& request : requests) {
+            request.sampling_method = method;
+            request.sampling_parameters = parameters;
+        }
+    }
+    CaptureBatchDefaults();
+    batch_job_runner_->SetMaximumConcurrency(batch_concurrency_spin_box_->value());
+    is_batch_running_ = true;
+    UpdateBatchButtons();
+    batch_job_runner_->Submit(requests);
+}
 
-	int queued_count = 0;
-	int running_count = 0;
-	int completed_count = 0;
-	int failed_count = 0;
+void RemoteSamplingValidator::HandleCancelBatchTasks() {
+    if (batch_job_runner_ != nullptr && is_batch_running_) {
+        batch_job_runner_->CancelAll();
+        cancel_batch_tasks_button_->setEnabled(false);
+        statusBar()->showMessage(tr("正在取消批处理任务……"));
+    }
+}
 
-	for (int row = 0;
-		row < total_count;
-		++row) {
-		switch (BatchTaskStatusAt(row)) {
-		case sampling::BatchTaskStatus::kQueued:
-			++queued_count;
-			break;
+void RemoteSamplingValidator::HandleRetryFailedBatchTasks() {
+    if (is_batch_running_) {
+        return;
+    }
+    bool found = false;
+    for (int row = 0; row < batch_task_table_widget_->rowCount(); ++row) {
+        const auto status = BatchTaskStatusAt(row);
+        if (status == sampling::BatchJobStatus::kFailed
+            || status == sampling::BatchJobStatus::kCancelled) {
+            SetBatchTaskStatus(row, sampling::BatchJobStatus::kQueued, 0, QString());
+            batch_task_table_widget_->item(row, kBatchTaskCompletionTimeColumn)
+                ->setText(QString());
+            found = true;
+        }
+    }
+    UpdateBatchButtons();
+    if (found) {
+        HandleStartBatchTasks();
+    }
+}
 
-		case sampling::BatchTaskStatus::kRunning:
-			++running_count;
-			break;
+void RemoteSamplingValidator::HandleShowBatchError() {
+    const int row = batch_task_table_widget_->currentRow();
+    if (row < 0) {
+        return;
+    }
+    const QString error =
+        batch_task_table_widget_->item(row, kBatchTaskErrorColumn)->text();
+    if (!error.isEmpty()) {
+        QMessageBox::information(this, tr("批处理任务详情"), error);
+    }
+}
 
-		case sampling::BatchTaskStatus::kCompleted:
-			++completed_count;
-			break;
+void RemoteSamplingValidator::UpdateBatchButtons() {
+    if (batch_task_table_widget_ == nullptr) {
+        return;
+    }
+    int queued = 0;
+    int running = 0;
+    int completed = 0;
+    int failed = 0;
+    int cancelled = 0;
+    for (int row = 0; row < batch_task_table_widget_->rowCount(); ++row) {
+        switch (BatchTaskStatusAt(row)) {
+        case sampling::BatchJobStatus::kQueued: ++queued; break;
+        case sampling::BatchJobStatus::kRunning: ++running; break;
+        case sampling::BatchJobStatus::kCompleted: ++completed; break;
+        case sampling::BatchJobStatus::kFailed: ++failed; break;
+        case sampling::BatchJobStatus::kCancelled: ++cancelled; break;
+        }
+    }
+    const int selected = batch_task_table_widget_->currentRow();
+    bool removable = false;
+    bool has_error = false;
+    if (selected >= 0) {
+        const auto status = BatchTaskStatusAt(selected);
+        removable = status == sampling::BatchJobStatus::kQueued
+            || status == sampling::BatchJobStatus::kFailed
+            || status == sampling::BatchJobStatus::kCancelled;
+        has_error = !batch_task_table_widget_->item(
+            selected, kBatchTaskErrorColumn)->text().isEmpty();
+    }
+    batch_configuration_widget_->setEnabled(!is_batch_running_);
+    add_batch_task_button_->setEnabled(!is_batch_running_);
+    remove_batch_task_button_->setEnabled(!is_batch_running_ && removable);
+    clear_queued_batch_tasks_button_->setEnabled(!is_batch_running_ && queued > 0);
+    start_batch_tasks_button_->setEnabled(!is_batch_running_ && queued > 0);
+    cancel_batch_tasks_button_->setEnabled(is_batch_running_);
+    retry_failed_batch_tasks_button_->setEnabled(
+        !is_batch_running_ && (failed > 0 || cancelled > 0));
+    show_batch_error_button_->setEnabled(has_error);
+    batch_summary_label_->setText(
+        tr("共 %1 | 等待 %2 | 运行 %3 | 完成 %4 | 失败 %5 | 取消 %6")
+            .arg(batch_task_table_widget_->rowCount()).arg(queued).arg(running)
+            .arg(completed).arg(failed).arg(cancelled));
+    batch_availability_label_->setVisible(is_batch_running_);
+    batch_availability_label_->setText(
+        is_batch_running_ ? tr("任务运行期间配置已锁定。") : QString());
+    if (new_task_action_ != nullptr) new_task_action_->setEnabled(!is_batch_running_);
+    if (open_task_action_ != nullptr) open_task_action_->setEnabled(!is_batch_running_);
+    if (convert_vector_file_action_ != nullptr)
+        convert_vector_file_action_->setEnabled(!is_batch_running_);
+    if (convert_raster_file_action_ != nullptr)
+        convert_raster_file_action_->setEnabled(!is_batch_running_);
+}
 
-		case sampling::BatchTaskStatus::kFailed:
-			++failed_count;
-			break;
-		}
-	}
+void RemoteSamplingValidator::CaptureBatchDefaults() {
+    if (batch_operation_combo_box_ == nullptr || is_restoring_state_) {
+        return;
+    }
+    const BatchDefaultsState previous = task_state_.batch_defaults;
+    task_state_.batch_defaults.operation =
+        batch_operation_combo_box_->currentData().toInt();
+    task_state_.batch_defaults.dataset_type =
+        batch_dataset_type_combo_box_->currentData().toInt();
+    task_state_.batch_defaults.source_crs = batch_source_crs_combo_box_->currentText();
+    task_state_.batch_defaults.target_crs = batch_target_crs_combo_box_->currentText();
+    task_state_.batch_defaults.clip_mode =
+        batch_clip_mode_combo_box_->currentData().toInt();
+    task_state_.batch_defaults.study_area_path =
+        batch_study_area_line_edit_->text().trimmed();
+    task_state_.batch_defaults.output_directory =
+        batch_output_directory_line_edit_->text().trimmed();
+    task_state_.batch_defaults.concurrency = batch_concurrency_spin_box_->value();
+    task_state_.batch_defaults.resampling =
+        batch_resampling_combo_box_->currentData().toInt();
+    const BatchDefaultsState& current = task_state_.batch_defaults;
+    const bool changed = previous.operation != current.operation
+        || previous.dataset_type != current.dataset_type
+        || previous.source_crs != current.source_crs
+        || previous.target_crs != current.target_crs
+        || previous.clip_mode != current.clip_mode
+        || previous.study_area_path != current.study_area_path
+        || previous.output_directory != current.output_directory
+        || previous.concurrency != current.concurrency
+        || previous.resampling != current.resampling;
+    if (changed && has_active_task_) {
+        SetDirty(true);
+    }
+}
 
-	const int selected_row =
-		batch_task_table_widget_->currentRow();
+void RemoteSamplingValidator::RestoreBatchDefaults() {
+    if (batch_operation_combo_box_ == nullptr) {
+        return;
+    }
+    const BatchDefaultsState& defaults = task_state_.batch_defaults;
+    auto set_data = [](QComboBox* combo, int value) {
+        const int index = combo->findData(value);
+        if (index >= 0) combo->setCurrentIndex(index);
+    };
+    set_data(batch_operation_combo_box_, defaults.operation);
+    set_data(batch_dataset_type_combo_box_, defaults.dataset_type);
+    batch_source_crs_combo_box_->setCurrentText(defaults.source_crs);
+    batch_target_crs_combo_box_->setCurrentText(defaults.target_crs);
+    set_data(batch_clip_mode_combo_box_, defaults.clip_mode);
+    batch_study_area_line_edit_->setText(defaults.study_area_path);
+    batch_output_directory_line_edit_->setText(defaults.output_directory);
+    batch_concurrency_spin_box_->setValue(qBound(1, defaults.concurrency, 8));
+    set_data(batch_resampling_combo_box_, defaults.resampling);
+}
 
-	const QItemSelectionModel* const selection_model =
-		batch_task_table_widget_->selectionModel();
-
-	const bool has_selected_row =
-		selection_model != nullptr &&
-		selection_model->hasSelection() &&
-		selected_row >= 0 &&
-		selected_row < total_count;
-
-	bool can_remove_selected = false;
-	bool selected_has_error = false;
-	bool selected_is_failed = false;
-
-	if (has_selected_row) {
-		const sampling::BatchTaskStatus status =
-			BatchTaskStatusAt(selected_row);
-
-		can_remove_selected =
-			status ==
-			sampling::BatchTaskStatus::kQueued ||
-			status ==
-			sampling::BatchTaskStatus::kFailed;
-
-		selected_is_failed =
-			status ==
-			sampling::BatchTaskStatus::kFailed;
-
-		const QTableWidgetItem* error_item =
-			batch_task_table_widget_->item(
-				selected_row,
-				kBatchTaskErrorColumn);
-
-		selected_has_error =
-			error_item != nullptr &&
-			!error_item->text().isEmpty();
-	}
-
-	const bool has_queued_task =
-		queued_count > 0;
-
-	const bool has_failed_task =
-		failed_count > 0;
-
-	add_batch_task_button_->setEnabled(
-		!is_batch_running_);
-
-	remove_batch_task_button_->setEnabled(
-		!is_batch_running_ &&
-		can_remove_selected);
-
-	clear_queued_batch_tasks_button_->setEnabled(
-		!is_batch_running_ &&
-		has_queued_task);
-
-	start_batch_tasks_button_->setEnabled(
-		!is_batch_running_ &&
-		has_queued_task);
-
-	retry_failed_batch_tasks_button_->setEnabled(
-		!is_batch_running_ &&
-		has_failed_task);
-
-	show_batch_error_button_->setEnabled(
-		has_selected_row &&
-		selected_has_error);
-
-	start_batch_tasks_button_->setText(
-		is_batch_running_
-		? tr("批处理运行中…")
-		: tr("开始批处理"));
-
-	if (batch_summary_label_ != nullptr) {
-		QString summary_text;
-
-		if (total_count == 0) {
-			summary_text =
-				tr("队列为空｜点击“添加任务”选择一个或多个研究区，"
-					"然后选择输出目录并开始批处理。");
-		}
-		else {
-			summary_text =
-				tr("总计 %1｜排队 %2｜运行 %3｜"
-					"成功 %4｜失败 %5")
-				.arg(total_count)
-				.arg(queued_count)
-				.arg(running_count)
-				.arg(completed_count)
-				.arg(failed_count);
-		}
-
-		if (selected_is_failed) {
-			const QTableWidgetItem* id_item =
-				batch_task_table_widget_->item(
-					selected_row,
-					kBatchTaskIdColumn);
-
-			const QString task_id =
-				id_item == nullptr
-				? tr("未知")
-				: id_item->text();
-
-			summary_text +=
-				tr("\n已选择失败任务 %1｜"
-					"“查看错误”可复制完整信息；"
-					"“重试全部失败任务”会重新执行"
-					"所有失败项。")
-				.arg(task_id);
-		}
-
-		batch_summary_label_->setText(
-			summary_text);
-
-		UiTheme::FeedbackState feedback_state =
-			UiTheme::FeedbackState::kNone;
-
-		if (failed_count > 0) {
-			feedback_state =
-				UiTheme::FeedbackState::kError;
-		}
-		else if (running_count > 0) {
-			feedback_state =
-				UiTheme::FeedbackState::kWarning;
-		}
-		else if (total_count > 0 &&
-			completed_count == total_count) {
-			feedback_state =
-				UiTheme::FeedbackState::kSuccess;
-		}
-
-		UiTheme::SetFeedbackState(
-			batch_summary_label_,
-			feedback_state);
-	}
-
-	if (batch_availability_label_ != nullptr) {
-		batch_availability_label_->setVisible(
-			is_batch_running_);
-
-		if (is_batch_running_) {
-			batch_availability_label_->setText(
-				tr("批处理正在运行｜为保证线程读取的"
-					"工程、分类图和抽样参数保持一致，"
-					"添加、移除、清空、重试、"
-					"工程切换和参数编辑暂不可用；"
-					"队列结束后会自动恢复。"
-					"查看已有错误仍可使用。"));
-		}
-	}
-
-	const QString running_disabled_reason =
-		tr("批处理运行期间暂不可用；"
-			"队列结束后会自动恢复。");
-
-	add_batch_task_button_->setToolTip(
-		is_batch_running_
-		? running_disabled_reason
-		: tr("选择一个或多个研究区并添加到队列。"));
-
-	remove_batch_task_button_->setToolTip(
-		is_batch_running_
-		? running_disabled_reason
-		: !has_selected_row
-		? tr("请先选择一条排队或失败任务。")
-		: !can_remove_selected
-		? tr("只有排队或失败任务可以移除。")
-		: tr("从队列中移除当前所选任务。"));
-
-	clear_queued_batch_tasks_button_->setToolTip(
-		is_batch_running_
-		? running_disabled_reason
-		: has_queued_task
-		? tr("清空所有排队任务；执行前会要求确认。")
-		: tr("当前没有可清空的排队任务。"));
-
-	start_batch_tasks_button_->setToolTip(
-		is_batch_running_
-		? tr("当前批处理队列正在执行。")
-		: has_queued_task
-		? tr("使用当前抽样参数执行所有排队任务。")
-		: tr("请先添加任务，或将失败任务重新排队。"));
-
-	retry_failed_batch_tasks_button_->setToolTip(
-		is_batch_running_
-		? running_disabled_reason
-		: has_failed_task
-		? tr("将所有失败任务恢复为排队状态并重新执行。")
-		: tr("当前没有失败任务。"));
-
-	show_batch_error_button_->setToolTip(
-		selected_has_error
-		? tr("打开完整错误内容，可复制或最大化查看。")
-		: tr("请选择一条包含错误信息的失败任务。"));
-
-	// 批处理期间禁止工程切换，防止清空任务表或替换
-	// 工作线程正在读取的分类图、研究区和抽样参数。
-	if (new_task_action_ != nullptr) {
-		new_task_action_->setEnabled(
-			!is_batch_running_);
-	}
-
-	if (open_task_action_ != nullptr) {
-		open_task_action_->setEnabled(
-			!is_batch_running_);
-	}
-
-	if (add_classification_map_action_ != nullptr) {
-		add_classification_map_action_->setEnabled(
-			!is_batch_running_);
-	}
-	if (add_study_area_action_ != nullptr) {
-		add_study_area_action_->setEnabled(
-			!is_batch_running_);
-	}
-
-	if (import_sample_points_action_ != nullptr) {
-		import_sample_points_action_->setEnabled(
-			!is_batch_running_);
-	}
-	if (sampling_method_combo_box_ != nullptr) {
-		sampling_method_combo_box_->setEnabled(
-			!is_batch_running_ &&
-			!is_sampling_busy_);
-	}
-
-	if (sampling_parameter_stack_ != nullptr) {
-		sampling_parameter_stack_->setEnabled(
-			!is_batch_running_ &&
-			!is_sampling_busy_);
-	}
-
-	if (sampling_preview_stack_ != nullptr) {
-		sampling_preview_stack_->setEnabled(
-			!is_batch_running_ &&
-			!is_sampling_busy_);
-	}
+void RemoteSamplingValidator::SubmitConversionJob(
+    const sampling::BatchJobRequest& source_request) {
+    if (is_batch_running_ || batch_job_runner_ == nullptr) {
+        return;
+    }
+    sampling::BatchJobRequest request = source_request;
+    const QString output_directory = QFileInfo(request.output_path).absolutePath();
+    AddBatchTaskRow(request.input_path, output_directory);
+    const int row = batch_task_table_widget_->rowCount() - 1;
+    request.id = batch_task_table_widget_->item(row, kBatchTaskIdColumn)->text().toInt();
+    QTableWidgetItem* settings =
+        batch_task_table_widget_->item(row, kBatchTaskTypeColumn);
+    settings->setText(OperationText(request.operation));
+    settings->setData(kBatchOperationRole, static_cast<int>(request.operation));
+    settings->setData(kBatchDatasetTypeRole,
+                      static_cast<int>(request.dataset_type));
+    settings->setData(kBatchSourceCrsRole, request.source_crs);
+    settings->setData(kBatchTargetCrsRole, request.target_crs);
+    settings->setData(kBatchClipModeRole, static_cast<int>(request.clip_mode));
+    settings->setData(kBatchStudyAreaRole, request.study_area_path);
+    settings->setData(kBatchResamplingRole,
+                      static_cast<int>(request.resampling));
+    batch_task_table_widget_->item(row, kBatchTaskOutputColumn)
+        ->setText(request.output_path);
+    batch_job_runner_->SetMaximumConcurrency(1);
+    is_batch_running_ = true;
+    UpdateBatchButtons();
+    batch_job_runner_->Submit({request});
 }

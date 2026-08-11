@@ -8,6 +8,7 @@
 #include <QVector>
 
 #include "core_types.h"
+#include "batch_job.h"
 #include "batch_task.h"
 
 namespace sampling {
@@ -37,6 +38,21 @@ public:
         const SamplingParameters& parameters,
         QVector<BatchSamplingTask>* tasks,
         const BatchSamplingProgressCallback& progress_callback = {});
+
+    // Cancellable overload used by the bounded runner. The legacy overload
+    // above remains source-compatible and supplies a fresh uncancelled token.
+    /**
+     * @brief Executes the complete operation and reports cancellation and progress to the caller.
+     */
+    static OperationResult Run(
+        const RasterReader* raster_reader,
+        const QStringList& roi_paths,
+        const QString& output_directory,
+        SamplingMethod method,
+        const SamplingParameters& parameters,
+        QVector<BatchSamplingTask>* tasks,
+        const BatchCancellationToken& cancellation,
+        const BatchSamplingProgressCallback& progress_callback);
 };
 
 }  // namespace sampling

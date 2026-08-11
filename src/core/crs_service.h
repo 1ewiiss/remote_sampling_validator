@@ -88,15 +88,33 @@ namespace sampling {
         }
     };
 
+    /**
+     * @brief Normalizes, compares, validates, and converts supported CRS data.
+     *
+     * Definitions may be EPSG identifiers, WKT, or other GDAL/PROJ user input.
+     * Point transformations force traditional GIS axis order (x/easting or
+     * longitude first). File conversions are synchronous and must run on a
+     * worker thread when invoked by the UI; output paths are published only
+     * after GDAL reports a valid result.
+     */
     class CrsService {
     public:
+        /**
+         * @brief Parses definition without changing external state.
+         */
         static CrsInfo ParseDefinition(
             const QString& definition);
 
+        /**
+         * @brief Compares requested state after normalizing supported CRS definitions.
+         */
         static CrsValidationResult Compare(
             const QString& source_definition,
             const QString& target_definition);
 
+        /**
+         * @brief Validates dataset without publishing partial output on failure.
+         */
         static CrsValidationResult ValidateDataset(
             const QString& file_path,
             const QString& target_definition,
@@ -105,16 +123,25 @@ namespace sampling {
             const QString& explicit_source_definition = QString(),
             CrsDatasetType dataset_type = CrsDatasetType::kAuto);
 
+        /**
+         * @brief Transforms points using traditional GIS axis order.
+         */
         static OperationResult TransformPoints(
             const QString& source_definition,
             const QString& target_definition,
             QVector<QPointF>* points);
 
+        /**
+         * @brief Converts vector file using validated CRS and output settings.
+         */
         static OperationResult ConvertVectorFile(
             const QString& source_path,
             const QString& output_path,
             const QString& target_definition);
 
+        /**
+         * @brief Converts raster file using validated CRS and output settings.
+         */
         static OperationResult ConvertRasterFile(
             const QString& source_path,
             const QString& output_path,
@@ -122,9 +149,15 @@ namespace sampling {
             RasterContentType content_type,
             RasterResampling resampling);
 
+        /**
+         * @brief Returns the stable display text for a CRS relationship state.
+         */
         static QString RelationToString(
             CrsRelation relation);
 
+        /**
+         * @brief Builds a WGS84 UTM EPSG definition for a valid zone and hemisphere.
+         */
         static QString Wgs84UtmDefinition(
             int zone,
             bool north);

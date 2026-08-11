@@ -23,6 +23,8 @@
 #include <QUuid>
 #include <QVector>
 
+#include "gdal_runtime.h"
+
 namespace sampling {
     namespace {
 
@@ -703,6 +705,21 @@ namespace sampling {
             QVector<VectorFieldSignature> fields;
         };
 
+        GIntBig ReadFeatureCount(OGRLayer* layer) {
+            if (layer == nullptr) {
+                return -1;
+            }
+
+            // Prefer the driver's cached/indexed count. Only force a full
+            // scan when the driver reports that a fast count is unavailable.
+            const GIntBig fast_count =
+                layer->GetFeatureCount(FALSE);
+
+            return fast_count >= 0
+                ? fast_count
+                : layer->GetFeatureCount(TRUE);
+        }
+
         OperationResult CaptureVectorSignatures(
             GDALDataset* dataset,
             QVector<VectorLayerSignature>* signatures) {
@@ -739,7 +756,7 @@ namespace sampling {
                 }
 
                 const GIntBig feature_count =
-                    layer->GetFeatureCount(TRUE);
+                    ReadFeatureCount(layer);
 
                 if (feature_count < 0) {
                     return OperationResult::Fail(
@@ -907,8 +924,7 @@ namespace sampling {
                     source_signature =
                     source_signatures[layer_index];
 
-                if (output_layer->GetFeatureCount(
-                    TRUE) !=
+                if (ReadFeatureCount(output_layer) !=
                     source_signature.feature_count) {
                     return OperationResult::Fail(
                         QStringLiteral(
@@ -1678,9 +1694,10 @@ namespace sampling {
         MapExtent source_extent;
         bool has_source_extent = false;
 
-        // CSV 等没有内嵌 CRS 的输入，只能使用用户明确提供的源 CRS。
-        if (source_definition.isEmpty()) {
-            GDALAllRegister();
+        // 即使调用方提供显式源 CRS，也必须先确认文件真实存在且可读。
+        // 显式定义只覆盖数据集内嵌 CRS，不得绕过数据集边界校验。
+        {
+            EnsureGdalInitialized();
 
             unsigned int open_flags = GDAL_OF_READONLY;
 
@@ -1748,7 +1765,7 @@ namespace sampling {
                 const char* projection =
                     dataset->GetProjectionRef();
 
-                if (projection != nullptr) {
+                if (source_definition.isEmpty() && projection != nullptr) {
                     source_definition =
                         QString::fromUtf8(
                             projection);
@@ -1876,7 +1893,7 @@ namespace sampling {
                     spatial_reference =
                     layer->GetSpatialRef();
 
-                if (spatial_reference != nullptr) {
+                if (source_definition.isEmpty() && spatial_reference != nullptr) {
                     source_definition =
                         ExportNormalizedWkt(
                             *spatial_reference);
@@ -2138,7 +2155,7 @@ namespace sampling {
                     "目标 CRS 缺失或无法解析。"));
         }
 
-        GDALAllRegister();
+        EnsureGdalInitialized();
         CPLErrorReset();
 
         const QByteArray source_path_utf8 =
@@ -2483,7 +2500,7 @@ namespace sampling {
                     "源栅格转换后的空间范围不合理。"));
         }
 
-        GDALAllRegister();
+        EnsureGdalInitialized();
         CPLErrorReset();
 
         const QByteArray source_path_utf8 =
@@ -2911,6 +2928,20 @@ namespace sampling {
                     QStringLiteral("；")));
         }
 
+        // 在同 CRS 快速返回前也必须校验输入，避免 NaN/Inf 被调用方
+        // 当成“无需转换”的有效坐标继续写入 CSV 或数据集。
+        for (int index = 0; index < points->size(); ++index) {
+            const QPointF& point = points->at(index);
+
+            if (!std::isfinite(point.x()) ||
+                !std::isfinite(point.y())) {
+                return OperationResult::Fail(
+                    QStringLiteral(
+                        "第 %1 个坐标不是有限数值。")
+                    .arg(index + 1));
+            }
+        }
+
         if (validation.is_same) {
             return OperationResult::Ok();
         }
@@ -2937,30 +2968,56 @@ namespace sampling {
                 "Cannot create strict coordinate transformation");
         }
 
-        QVector<QPointF> transformed;
-        transformed.reserve(points->size());
+        const int point_count = points->size();
+        QVector<double> x_values(point_count);
+        QVector<double> y_values(point_count);
 
-        for (int index = 0;
-            index < points->size();
-            ++index) {
-            double x = points->at(index).x();
-            double y = points->at(index).y();
+        for (int index = 0; index < point_count; ++index) {
+            x_values[index] = points->at(index).x();
+            y_values[index] = points->at(index).y();
+        }
 
-            if (!std::isfinite(x) ||
-                !std::isfinite(y) ||
-                !transform->Transform(
-                    1,
-                    &x,
-                    &y) ||
-                !std::isfinite(x) ||
-                !std::isfinite(y)) {
-                return OperationResult::Fail(
-                    QStringLiteral(
-                        "第 %1 个坐标转换失败。")
-                    .arg(index + 1));
+        // OGR 支持一次提交整批坐标。相比逐点调用 Transform(1, ...)，
+        // 大数据导入只跨越一次 OGR/PROJ 边界，显著降低函数调用开销。
+        QVector<int> point_success(point_count, FALSE);
+        const bool all_transformed =
+            transform->Transform(
+                point_count,
+                x_values.data(),
+                y_values.data(),
+                nullptr,
+                point_success.data()) != FALSE;
+
+        int first_failed_index = -1;
+
+        for (int index = 0; index < point_count; ++index) {
+            if (point_success[index] == FALSE ||
+                !std::isfinite(x_values[index]) ||
+                !std::isfinite(y_values[index])) {
+                first_failed_index = index;
+                break;
             }
+        }
 
-            transformed.append(QPointF(x, y));
+        if (first_failed_index >= 0) {
+            return OperationResult::Fail(
+                QStringLiteral(
+                    "第 %1 个坐标转换失败。")
+                .arg(first_failed_index + 1));
+        }
+
+        if (!all_transformed) {
+            return OperationResult::Fail(
+                QStringLiteral(
+                    "批量坐标转换失败，PROJ 未返回具体失败点。"));
+        }
+
+        QVector<QPointF> transformed(point_count);
+
+        for (int index = 0; index < point_count; ++index) {
+            transformed[index] = QPointF(
+                x_values[index],
+                y_values[index]);
         }
 
         // 所有点成功后再提交，避免部分转换。

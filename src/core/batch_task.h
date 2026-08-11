@@ -8,6 +8,7 @@ enum class BatchTaskStatus {
     kRunning,
     kCompleted,
     kFailed,
+    kCancelled,
 };
 
 }  // namespace sampling

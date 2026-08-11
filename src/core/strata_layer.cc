@@ -6,6 +6,8 @@
 
 #include <gdal_priv.h>
 
+#include "gdal_runtime.h"
+
 namespace sampling {
 namespace {
 
@@ -63,7 +65,7 @@ OperationResult StrataLayer::Open(
         return OperationResult::Fail("Stratum ID field is empty");
     }
 
-    GDALAllRegister();
+    EnsureGdalInitialized();
     GDALDataset* dataset = static_cast<GDALDataset*>(GDALOpenEx(
         file_path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
     if (dataset == nullptr) {

@@ -9,9 +9,15 @@ namespace sampling {
 
 SamplingEngine::SamplingEngine(
     const RasterReader* raster_reader,
-    const VectorReader* roi_reader)
+    const VectorReader* roi_reader,
+    const std::function<bool()>& cancellation)
     : raster_reader_(raster_reader),
-      roi_reader_(roi_reader) {}
+      roi_reader_(roi_reader),
+      cancellation_(cancellation) {}
+
+bool SamplingEngine::IsCancellationRequested() const {
+    return cancellation_ && cancellation_();
+}
 
 OperationResult SamplingEngine::ValidateReaders() const {
     if (raster_reader_ == nullptr || !raster_reader_->IsOpen()) {

@@ -6,7 +6,10 @@
 #include <utility>
 
 #include <cpl_conv.h>
+#include <cpl_quad_tree.h>
 #include <gdal_priv.h>
+
+#include "gdal_runtime.h"
 
 namespace sampling {
 namespace {
@@ -261,6 +264,65 @@ bool ReadStringField(const OGRFeature* feature, const char* field_name, QString*
 
 }  // namespace
 
+struct VectorReader::SpatialIndex {
+    struct Entry {
+        OGRGeometry* geometry = nullptr;
+        CPLRectObj bounds{};
+    };
+
+    ~SpatialIndex() {
+        if (tree != nullptr) {
+            CPLQuadTreeDestroy(tree);
+        }
+    }
+
+    static void GetBounds(const void* item, CPLRectObj* bounds) {
+        *bounds = static_cast<const Entry*>(item)->bounds;
+    }
+
+    static std::unique_ptr<SpatialIndex> Build(
+        const std::vector<OGRGeometry*>& geometries) {
+        auto result = std::make_unique<SpatialIndex>();
+        CPLRectObj global_bounds{};
+        bool has_bounds = false;
+        for (OGRGeometry* geometry : geometries) {
+            OGREnvelope envelope;
+            geometry->getEnvelope(&envelope);
+            auto entry = std::make_unique<Entry>();
+            entry->geometry = geometry;
+            entry->bounds = {
+                envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY};
+            if (!has_bounds) {
+                global_bounds = entry->bounds;
+                has_bounds = true;
+            } else {
+                global_bounds.minx = std::min(global_bounds.minx, entry->bounds.minx);
+                global_bounds.miny = std::min(global_bounds.miny, entry->bounds.miny);
+                global_bounds.maxx = std::max(global_bounds.maxx, entry->bounds.maxx);
+                global_bounds.maxy = std::max(global_bounds.maxy, entry->bounds.maxy);
+            }
+            result->entries.push_back(std::move(entry));
+        }
+        if (!has_bounds) {
+            return nullptr;
+        }
+        result->tree = CPLQuadTreeCreate(&global_bounds, &SpatialIndex::GetBounds);
+        if (result->tree == nullptr) {
+            return nullptr;
+        }
+        CPLQuadTreeSetBucketCapacity(result->tree, 8);
+        for (const std::unique_ptr<Entry>& entry : result->entries) {
+            CPLQuadTreeInsert(result->tree, entry.get());
+        }
+        return result;
+    }
+
+    std::vector<std::unique_ptr<Entry>> entries;
+    CPLQuadTree* tree = nullptr;
+};
+
+VectorReader::VectorReader() = default;
+
 VectorReader::~VectorReader() {
     Close();
 }
@@ -492,9 +554,12 @@ OperationResult InvalidEnumResult(
 
 VectorReader::VectorReader(VectorReader&& other) noexcept
     : geometries_(std::move(other.geometries_)),
+      spatial_index_(std::move(other.spatial_index_)),
+      exact_geometry_checks_(other.exact_geometry_checks_),
       info_(std::move(other.info_)),
       display_data_(std::move(other.display_data_)) {
     other.geometries_.clear();
+    other.exact_geometry_checks_ = 0;
     other.info_ = RoiInfo();
     other.display_data_ = StudyAreaDisplayData();
 }
@@ -503,9 +568,12 @@ VectorReader& VectorReader::operator=(VectorReader&& other) noexcept {
     if (this != &other) {
         Close();
         geometries_ = std::move(other.geometries_);
+        spatial_index_ = std::move(other.spatial_index_);
+        exact_geometry_checks_ = other.exact_geometry_checks_;
         info_ = std::move(other.info_);
         display_data_ = std::move(other.display_data_);
         other.geometries_.clear();
+        other.exact_geometry_checks_ = 0;
         other.info_ = RoiInfo();
         other.display_data_ = StudyAreaDisplayData();
     }
@@ -519,7 +587,7 @@ OperationResult VectorReader::ReadFieldNames(
         return OperationResult::Fail("Vector field output is null");
     }
 
-    GDALAllRegister();
+    EnsureGdalInitialized();
     GDALDataset* dataset = static_cast<GDALDataset*>(GDALOpenEx(
         file_path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_READONLY,
         nullptr, nullptr, nullptr));
@@ -548,7 +616,7 @@ OperationResult VectorReader::ReadFieldNames(
 OperationResult VectorReader::OpenRoi(const QString& file_path, const QString& target_projection_wkt) {
     Close();
 
-    GDALAllRegister();
+    EnsureGdalInitialized();
     GDALDataset* dataset = static_cast<GDALDataset*>(GDALOpenEx(
         file_path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
     if (dataset == nullptr) {
@@ -711,8 +779,18 @@ OperationResult VectorReader::OpenRoi(const QString& file_path, const QString& t
 
     GDALClose(dataset);
 
-    geometries_ =
-        std::move(next_geometries);
+    // Build against stable heap-owned geometry addresses before publishing the
+    // new ROI, so an index allocation failure cannot leave partial live state.
+    std::unique_ptr<SpatialIndex> next_spatial_index =
+        SpatialIndex::Build(next_geometries);
+    if (next_spatial_index == nullptr) {
+        DestroyGeometries(&next_geometries);
+        return OperationResult::Fail("Cannot create ROI spatial index");
+    }
+
+    geometries_ = std::move(next_geometries);
+    spatial_index_ = std::move(next_spatial_index);
+    exact_geometry_checks_ = 0;
 
     info_ =
         std::move(next_info);
@@ -732,7 +810,7 @@ OperationResult VectorReader::ReadSamples(
         return OperationResult::Fail("Sample output is null");
     }
 
-    GDALAllRegister();
+    EnsureGdalInitialized();
     GDALDataset* dataset = static_cast<GDALDataset*>(GDALOpenEx(
         file_path.toUtf8().constData(), GDAL_OF_VECTOR | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
     if (dataset == nullptr) {
@@ -853,33 +931,69 @@ OperationResult VectorReader::ReadSamples(
 }
 
 bool VectorReader::Contains(double x, double y) const {
-    if (!std::isfinite(x) || !std::isfinite(y)) {
+    if (spatial_index_ == nullptr || spatial_index_->tree == nullptr
+        || !std::isfinite(x) || !std::isfinite(y)) {
         return false;
     }
 
     OGRPoint point(x, y);
-    for (const OGRGeometry* geometry : geometries_) {
-        if (GeometryContainsOrTouches(geometry, &point)) {
-            return true;
+    const CPLRectObj query{x, y, x, y};
+    int candidate_count = 0;
+    void** candidates =
+        CPLQuadTreeSearch(spatial_index_->tree, &query, &candidate_count);
+    bool contains = false;
+    for (int index = 0; index < candidate_count; ++index) {
+        const SpatialIndex::Entry* entry =
+            static_cast<const SpatialIndex::Entry*>(candidates[index]);
+        ++exact_geometry_checks_;
+        if (GeometryContainsOrTouches(entry->geometry, &point)) {
+            contains = true;
+            break;
         }
     }
-    return false;
+    CPLFree(candidates);
+    return contains;
 }
 
 bool VectorReader::Intersects(const OGRGeometry* geometry) const {
-    if (geometry == nullptr || geometry->IsEmpty()) {
+    if (spatial_index_ == nullptr || spatial_index_->tree == nullptr
+        || geometry == nullptr || geometry->IsEmpty()) {
         return false;
     }
-    for (const OGRGeometry* roi_geometry : geometries_) {
-        if (GeometriesHavePositiveAreaOverlap(roi_geometry, geometry)) {
-            return true;
+
+    OGREnvelope envelope;
+    geometry->getEnvelope(&envelope);
+    const CPLRectObj query{
+        envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY};
+    int candidate_count = 0;
+    void** candidates =
+        CPLQuadTreeSearch(spatial_index_->tree, &query, &candidate_count);
+    bool intersects = false;
+    for (int index = 0; index < candidate_count; ++index) {
+        const SpatialIndex::Entry* entry =
+            static_cast<const SpatialIndex::Entry*>(candidates[index]);
+        ++exact_geometry_checks_;
+        if (GeometriesHavePositiveAreaOverlap(entry->geometry, geometry)) {
+            intersects = true;
+            break;
         }
     }
-    return false;
+    CPLFree(candidates);
+    return intersects;
+}
+
+void VectorReader::ResetExactGeometryChecks() const {
+    exact_geometry_checks_ = 0;
+}
+
+qint64 VectorReader::ExactGeometryChecks() const {
+    return exact_geometry_checks_;
 }
 
 void VectorReader::Close() {
+    spatial_index_.reset();
     DestroyGeometries(&geometries_);
+    exact_geometry_checks_ = 0;
     info_ = RoiInfo();
     display_data_ =
         StudyAreaDisplayData();

@@ -351,7 +351,7 @@ namespace remote_sampling_validator_internal {
 	}
 
 	constexpr int kMinimumTaskFileVersion = 1;
-	constexpr int kCurrentTaskFileVersion = 5;
+	constexpr int kCurrentTaskFileVersion = 6;
 
 	const QString kTaskFileFormat =
 		QStringLiteral(
@@ -653,6 +653,32 @@ namespace remote_sampling_validator_internal {
 		}
 
 		return selection;
+	}
+
+	bool ValidateUniqueBatchOutputPaths(
+		const QVector<sampling::BatchJobRequest>& requests,
+		QString* error_message) {
+		QSet<QString> normalized_outputs;
+		for (const sampling::BatchJobRequest& request : requests) {
+			if (request.output_path.trimmed().isEmpty()) {
+				continue;
+			}
+			QString normalized = QDir::cleanPath(
+				QFileInfo(request.output_path).absoluteFilePath());
+#ifdef Q_OS_WIN
+			normalized = normalized.toCaseFolded();
+#endif
+			if (normalized_outputs.contains(normalized)) {
+				if (error_message != nullptr) {
+					*error_message = QStringLiteral(
+						"多个批处理任务使用了相同的输出路径：%1")
+						.arg(QDir::toNativeSeparators(request.output_path));
+				}
+				return false;
+			}
+			normalized_outputs.insert(normalized);
+		}
+		return true;
 	}
 
 	sampling::SamplingMethod ResolveSampleSetSamplingMethod(
@@ -2114,6 +2140,38 @@ namespace remote_sampling_validator_internal {
 			SamplingDesignStateToJson(
 				state.sampling_design));
 
+		QJsonObject batch_defaults;
+		batch_defaults.insert(
+			QStringLiteral("operation"),
+			state.batch_defaults.operation);
+		batch_defaults.insert(
+			QStringLiteral("dataset_type"),
+			state.batch_defaults.dataset_type);
+		batch_defaults.insert(
+			QStringLiteral("source_crs"),
+			state.batch_defaults.source_crs);
+		batch_defaults.insert(
+			QStringLiteral("target_crs"),
+			state.batch_defaults.target_crs);
+		batch_defaults.insert(
+			QStringLiteral("clip_mode"),
+			state.batch_defaults.clip_mode);
+		batch_defaults.insert(
+			QStringLiteral("study_area"),
+			state.batch_defaults.study_area_path);
+		batch_defaults.insert(
+			QStringLiteral("output_directory"),
+			state.batch_defaults.output_directory);
+		batch_defaults.insert(
+			QStringLiteral("concurrency"),
+			state.batch_defaults.concurrency);
+		batch_defaults.insert(
+			QStringLiteral("resampling"),
+			state.batch_defaults.resampling);
+		root.insert(
+			QStringLiteral("batch_defaults"),
+			batch_defaults);
+
 		root.insert(
 			QStringLiteral("samples"),
 			samples_array);
@@ -2313,6 +2371,71 @@ namespace remote_sampling_validator_internal {
 				error_message)) {
 				return false;
 			}
+		}
+		const QJsonValue batch_defaults_value =
+			root.value(QStringLiteral("batch_defaults"));
+		if (task_file_version >= 6 &&
+			batch_defaults_value.isUndefined()) {
+			SetTaskParseError(
+				error_message,
+				QStringLiteral(
+					"Project version 6 is missing batch_defaults."));
+			return false;
+		}
+		if (!batch_defaults_value.isUndefined()) {
+			if (!batch_defaults_value.isObject()) {
+				SetTaskParseError(
+					error_message,
+					QStringLiteral("batch_defaults must be an object."));
+				return false;
+			}
+			const QJsonObject batch_defaults =
+				batch_defaults_value.toObject();
+			BatchDefaultsState parsed;
+			if (!ReadRequiredInteger(
+					batch_defaults, QStringLiteral("operation"),
+					&parsed.operation, error_message) ||
+				!ReadRequiredInteger(
+					batch_defaults, QStringLiteral("dataset_type"),
+					&parsed.dataset_type, error_message) ||
+				!ReadRequiredString(
+					batch_defaults, QStringLiteral("source_crs"),
+					&parsed.source_crs, error_message) ||
+				!ReadRequiredString(
+					batch_defaults, QStringLiteral("target_crs"),
+					&parsed.target_crs, error_message) ||
+				!ReadRequiredInteger(
+					batch_defaults, QStringLiteral("clip_mode"),
+					&parsed.clip_mode, error_message) ||
+				!ReadRequiredString(
+					batch_defaults, QStringLiteral("study_area"),
+					&parsed.study_area_path, error_message) ||
+				!ReadRequiredString(
+					batch_defaults, QStringLiteral("output_directory"),
+					&parsed.output_directory, error_message) ||
+				!ReadRequiredInteger(
+					batch_defaults, QStringLiteral("concurrency"),
+					&parsed.concurrency, error_message) ||
+				!ReadRequiredInteger(
+					batch_defaults, QStringLiteral("resampling"),
+					&parsed.resampling, error_message)) {
+				return false;
+			}
+			if (parsed.operation < static_cast<int>(sampling::BatchOperation::kImport) ||
+				parsed.operation > static_cast<int>(sampling::BatchOperation::kAccuracyReport) ||
+				parsed.dataset_type < static_cast<int>(sampling::BatchDatasetType::kRaster) ||
+				parsed.dataset_type > static_cast<int>(sampling::BatchDatasetType::kCsv) ||
+				parsed.clip_mode < static_cast<int>(sampling::BatchClipMode::kNone) ||
+				parsed.clip_mode > static_cast<int>(sampling::BatchClipMode::kMatchedStudyArea) ||
+				parsed.concurrency < 1 || parsed.concurrency > 8 ||
+				parsed.resampling < static_cast<int>(sampling::RasterResampling::kNearest) ||
+				parsed.resampling > static_cast<int>(sampling::RasterResampling::kCubic)) {
+				SetTaskParseError(
+					error_message,
+					QStringLiteral("batch_defaults contains an out-of-range value."));
+				return false;
+			}
+			next_state.batch_defaults = std::move(parsed);
 		}
 		if (task_file_version >= 5) {
 			const QJsonValue crs_value =
@@ -2642,7 +2765,49 @@ namespace remote_sampling_validator_internal {
 				return false;
 			}
 		}
+		if (task_file_version < 5 &&
+			(!next_state.sample_path.isEmpty() ||
+			 !next_state.samples.isEmpty())) {
+			next_state.legacy_sample_crs_assumed = true;
+			next_state.compatibility_warnings.append(
+				QStringLiteral(
+					"Legacy project version 1-4 did not store sample CRS; "
+					"sample coordinates are interpreted in the "
+					"classification raster CRS."));
+		}
+
 		*output = std::move(next_state);
+		return true;
+	}
+
+	bool ApplyLegacySampleCrsMigration(
+		const QString& classification_crs,
+		ValidationTaskState* state,
+		QString* error_message) {
+		if (state == nullptr) {
+			SetTaskParseError(
+				error_message,
+				QStringLiteral("Project state output is null."));
+			return false;
+		}
+		if (!state->legacy_sample_crs_assumed) {
+			return true;
+		}
+		const QString normalized_crs = classification_crs.trimmed();
+		if (normalized_crs.isEmpty()) {
+			SetTaskParseError(
+				error_message,
+				QStringLiteral(
+					"Legacy sample CRS migration requires a valid "
+					"classification raster CRS."));
+			return false;
+		}
+		state->classification_crs_wkt = normalized_crs;
+		if (!state->sample_path.isEmpty() ||
+			!state->samples.isEmpty()) {
+			state->sample_source_crs_wkt = normalized_crs;
+			state->sample_coordinate_crs_wkt = normalized_crs;
+		}
 		return true;
 	}
 

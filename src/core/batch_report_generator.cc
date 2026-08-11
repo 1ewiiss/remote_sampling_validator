@@ -1,5 +1,6 @@
 #include "batch_report_generator.h"
 
+#include <algorithm>
 #include <utility>
 
 #include <QDir>
@@ -7,7 +8,7 @@
 
 #include "accuracy_calculator.h"
 #include "report_exporter.h"
-#include "sample_io.h"
+#include "sample_csv_stream.h"
 
 namespace sampling {
 namespace {
@@ -36,6 +37,20 @@ OperationResult BatchReportGenerator::Run(
     const QStringList& sample_csv_paths,
     const QString& output_directory,
     QVector<BatchReportTask>* tasks,
+    const BatchReportProgressCallback& progress_callback) {
+    return Run(
+        sample_csv_paths,
+        output_directory,
+        tasks,
+        BatchCancellationToken(),
+        progress_callback);
+}
+
+OperationResult BatchReportGenerator::Run(
+    const QStringList& sample_csv_paths,
+    const QString& output_directory,
+    QVector<BatchReportTask>* tasks,
+    const BatchCancellationToken& cancellation,
     const BatchReportProgressCallback& progress_callback) {
     if (tasks == nullptr) {
         return OperationResult::Fail("Batch report task output is null");
@@ -78,28 +93,82 @@ OperationResult BatchReportGenerator::Run(
     int completed_count = 0;
     int failed_count = 0;
     for (BatchReportTask& task : next_tasks) {
+        if (cancellation.IsCancelled()) {
+            task.status = BatchTaskStatus::kCancelled;
+            task.progress = 100;
+            task.error_message = "Batch report generation cancelled";
+            Notify(task, progress_callback);
+            *tasks = std::move(next_tasks);
+            return OperationResult::Fail("Batch report generation cancelled");
+        }
         task.status = BatchTaskStatus::kRunning;
         task.progress = 10;
         Notify(task, progress_callback);
 
-        QVector<Sample> samples;
-        OperationResult result = SampleIo::ImportCsv(task.input_path, &samples);
+        AccuracyAccumulator accumulator;
+        SamplingMethod sampling_method = SamplingMethod::kUnknown;
+        bool has_sampling_method = false;
+        SampleCsvStreamReader reader;
+        OperationResult result = reader.Open(task.input_path);
+        while (result.ok) {
+            if (cancellation.IsCancelled()) {
+                task.status = BatchTaskStatus::kCancelled;
+                task.progress = 100;
+                task.error_message = "Batch report generation cancelled";
+                Notify(task, progress_callback);
+                *tasks = std::move(next_tasks);
+                return OperationResult::Fail(
+                    "Batch report generation cancelled");
+            }
+            Sample sample;
+            bool has_value = false;
+            result = reader.ReadNext(&sample, &has_value);
+            if (!result.ok || !has_value) {
+                break;
+            }
+            if (!has_sampling_method) {
+                sampling_method = sample.sampling_method;
+                has_sampling_method = true;
+            }
+            result = accumulator.Add(sample);
+            if (!result.ok) {
+                break;
+            }
+            // Reading and aggregation stay on the worker thread; periodic
+            // callbacks keep the UI responsive without retaining CSV rows.
+            if (reader.rows_read() % 1000 == 0) {
+                task.progress = std::min(39, 10 + static_cast<int>(reader.rows_read() / 1000));
+                Notify(task, progress_callback);
+            }
+        }
+        task.total_samples = static_cast<int>(reader.rows_read());
+        reader.Close();
         if (!result.ok) {
             FailTask(result, &task, progress_callback);
             ++failed_count;
             continue;
         }
-        task.total_samples = samples.size();
         task.progress = 40;
         Notify(task, progress_callback);
 
         AccuracyReport report;
         report.task_name = QFileInfo(task.input_path).completeBaseName();
-        if (!samples.isEmpty()) {
-            report.sampling_method = samples.front().sampling_method;
+        if (has_sampling_method) {
+            report.sampling_method = sampling_method;
         }
-        result = AccuracyCalculator::Calculate(samples, &report);
+        result = accumulator.Finalize(
+            &report,
+            [&cancellation]() { return cancellation.IsCancelled(); });
         if (!result.ok) {
+            if (cancellation.IsCancelled()) {
+                task.status = BatchTaskStatus::kCancelled;
+                task.progress = 100;
+                task.error_message = "Batch report generation cancelled";
+                Notify(task, progress_callback);
+                *tasks = std::move(next_tasks);
+                return OperationResult::Fail(
+                    "Batch report generation cancelled");
+            }
             FailTask(result, &task, progress_callback);
             ++failed_count;
             continue;
@@ -108,8 +177,29 @@ OperationResult BatchReportGenerator::Run(
         task.progress = 75;
         Notify(task, progress_callback);
 
-        result = ReportExporter::ExportCsv(report, task.output_path);
+        if (cancellation.IsCancelled()) {
+            task.status = BatchTaskStatus::kCancelled;
+            task.progress = 100;
+            task.error_message = "Batch report generation cancelled";
+            Notify(task, progress_callback);
+            *tasks = std::move(next_tasks);
+            return OperationResult::Fail("Batch report generation cancelled");
+        }
+
+        result = ReportExporter::ExportCsv(
+            report,
+            task.output_path,
+            [&cancellation]() { return cancellation.IsCancelled(); });
         if (!result.ok) {
+            if (cancellation.IsCancelled()) {
+                task.status = BatchTaskStatus::kCancelled;
+                task.progress = 100;
+                task.error_message = "Batch report generation cancelled";
+                Notify(task, progress_callback);
+                *tasks = std::move(next_tasks);
+                return OperationResult::Fail(
+                    "Batch report generation cancelled");
+            }
             FailTask(result, &task, progress_callback);
             ++failed_count;
             continue;

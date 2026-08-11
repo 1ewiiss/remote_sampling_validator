@@ -11,8 +11,9 @@ namespace sampling {
 SimpleRandomSampling::SimpleRandomSampling(
     const RasterReader* raster_reader,
     const VectorReader* roi_reader,
-    const SimpleRandomSamplingParameters& parameters)
-    : SamplingEngine(raster_reader, roi_reader),
+    const SimpleRandomSamplingParameters& parameters,
+    const std::function<bool()>& cancellation)
+    : SamplingEngine(raster_reader, roi_reader, cancellation),
       parameters_(parameters) {}
 
 OperationResult SimpleRandomSampling::Generate(QVector<Sample>* samples) const {
@@ -47,6 +48,9 @@ OperationResult SimpleRandomSampling::Generate(QVector<Sample>* samples) const {
     for (int attempt = 0;
          attempt < maximum_attempts && generated_samples.size() < parameters_.sample_count;
          ++attempt) {
+        if (IsCancellationRequested()) {
+            return OperationResult::Fail("Sampling cancelled");
+        }
         const double x = x_distribution(random_engine);
         const double y = y_distribution(random_engine);
         if (!roi_reader_->Contains(x, y)) {

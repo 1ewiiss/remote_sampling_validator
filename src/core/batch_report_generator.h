@@ -8,6 +8,7 @@
 #include <QVector>
 
 #include "batch_task.h"
+#include "batch_job.h"
 #include "core_types.h"
 
 namespace sampling {
@@ -33,6 +34,18 @@ public:
         const QString& output_directory,
         QVector<BatchReportTask>* tasks,
         const BatchReportProgressCallback& progress_callback = {});
+
+    // Cancellable overload used by BatchJobRunner. Existing callers retain
+    // the original overload and behavior.
+    /**
+     * @brief Executes the complete operation and reports cancellation and progress to the caller.
+     */
+    static OperationResult Run(
+        const QStringList& sample_csv_paths,
+        const QString& output_directory,
+        QVector<BatchReportTask>* tasks,
+        const BatchCancellationToken& cancellation,
+        const BatchReportProgressCallback& progress_callback);
 };
 
 }  // namespace sampling

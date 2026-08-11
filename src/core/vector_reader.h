@@ -1,6 +1,7 @@
 #ifndef SRC_CORE_VECTOR_READER_H_
 #define SRC_CORE_VECTOR_READER_H_
 
+#include <memory>
 #include <vector>
 
 #include <ogrsf_frmts.h>
@@ -29,34 +30,94 @@ struct RoiInfo {
     VectorExtent extent;
 };
 
+/**
+ * @brief Unique owner of normalized ROI geometry and its spatial metadata.
+ *
+ * Loaded OGR geometries are cloned and owned by this reader. Query coordinates
+ * and caller-owned geometries must use the target CRS selected by OpenRoi().
+ * Move operations transfer all handles; concurrent access is unsupported.
+ */
 class VectorReader {
 public:
-    VectorReader() = default;
+    /**
+     * @brief Creates an instance with an empty, valid initial state.
+     */
+    VectorReader();
+    /**
+     * @brief Releases resources owned by this instance.
+     */
     ~VectorReader();
 
+    /**
+     * @brief Creates an instance with an empty, valid initial state.
+     */
     VectorReader(const VectorReader&) = delete;
+    /**
+     * @brief Transfers or disables assignment according to the declared ownership contract.
+     */
     VectorReader& operator=(const VectorReader&) = delete;
+    /**
+     * @brief Creates an instance with an empty, valid initial state.
+     */
     VectorReader(VectorReader&& other) noexcept;
+    /**
+     * @brief Transfers or disables assignment according to the declared ownership contract.
+     */
     VectorReader& operator=(VectorReader&& other) noexcept;
 
+    /**
+     * @brief Opens roi and commits the new resource state only on success.
+     */
     OperationResult OpenRoi(const QString& file_path, const QString& target_projection_wkt = QString());
+    /**
+     * @brief Reads samples without transferring ownership of caller inputs.
+     */
     OperationResult ReadSamples(
         const QString& file_path,
         QVector<Sample>* samples,
         const QString& target_projection_wkt = QString()) const;
+    /**
+     * @brief Reads field names without transferring ownership of caller inputs.
+     */
     static OperationResult ReadFieldNames(
         const QString& file_path,
         QStringList* field_names);
+    /**
+     * @brief Tests a finite target-CRS point against the indexed owned geometries.
+     */
     bool Contains(double x, double y) const;
+    /**
+     * @brief Tests a caller-owned geometry against the indexed owned geometries.
+     */
     bool Intersects(const OGRGeometry* geometry) const;
+    /** @brief Resets the exact-geometry query counter used for diagnostics. */
+    void ResetExactGeometryChecks() const;
+    /** @brief Returns exact geometry checks performed since the last reset. */
+    qint64 ExactGeometryChecks() const;
+    /**
+     * @brief Closes owned resources and resets the object to its empty state.
+     */
     void Close();
 
+    /**
+     * @brief Reports whether is open is currently true.
+     */
     bool IsOpen() const;
+    /**
+     * @brief Provides the info interface contract.
+     */
     const RoiInfo& info() const;
+    /**
+     * @brief Displays requested state without changing persisted data.
+     */
     const StudyAreaDisplayData& display_data() const;
 
 private:
+    struct SpatialIndex;
+
     std::vector<OGRGeometry*> geometries_;
+    std::unique_ptr<SpatialIndex> spatial_index_;
+    mutable qint64 exact_geometry_checks_ = 0;
     RoiInfo info_;
     StudyAreaDisplayData display_data_;
 };

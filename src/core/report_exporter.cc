@@ -33,7 +33,13 @@ QString FormatMetric(double value) {
     return QString::number(value, 'g', 16);
 }
 
-OperationResult ValidateReport(const AccuracyReport& report) {
+OperationResult CancelledExport() {
+    return OperationResult::Fail("Accuracy report export cancelled");
+}
+
+OperationResult ValidateReport(
+    const AccuracyReport& report,
+    const std::function<bool()>& cancellation) {
     const int class_count = report.class_list.size();
     if (class_count == 0) {
         return OperationResult::Fail("Accuracy report has no classes");
@@ -43,6 +49,9 @@ OperationResult ValidateReport(const AccuracyReport& report) {
             "Accuracy report confusion-matrix row count is invalid");
     }
     for (int row = 0; row < class_count; ++row) {
+        if (cancellation && cancellation()) {
+            return CancelledExport();
+        }
         if (report.confusion_matrix[row].size() != class_count) {
             return OperationResult::Fail(
                 "Accuracy report confusion-matrix column count is invalid");
@@ -55,6 +64,9 @@ OperationResult ValidateReport(const AccuracyReport& report) {
         }
     }
     for (int class_label : report.class_list) {
+        if (cancellation && cancellation()) {
+            return CancelledExport();
+        }
         if (!report.user_accuracy.contains(class_label)
             || !report.producer_accuracy.contains(class_label)
             || !std::isfinite(report.user_accuracy.value(class_label))
@@ -78,10 +90,20 @@ OperationResult ValidateReport(const AccuracyReport& report) {
 OperationResult ReportExporter::ExportCsv(
     const AccuracyReport& report,
     const QString& file_path) {
+    return ExportCsv(report, file_path, {});
+}
+
+OperationResult ReportExporter::ExportCsv(
+    const AccuracyReport& report,
+    const QString& file_path,
+    const std::function<bool()>& cancellation) {
     if (file_path.trimmed().isEmpty()) {
         return OperationResult::Fail("Report output path is empty");
     }
-    const OperationResult validation_result = ValidateReport(report);
+    if (cancellation && cancellation()) {
+        return CancelledExport();
+    }
+    const OperationResult validation_result = ValidateReport(report, cancellation);
     if (!validation_result.ok) {
         return validation_result;
     }
@@ -101,6 +123,9 @@ OperationResult ReportExporter::ExportCsv(
     lines.push_back(CsvLine({"section", "confusion_matrix"}));
     QStringList matrix_header = {"ground_truth\\classified"};
     for (int class_label : report.class_list) {
+        if (cancellation && cancellation()) {
+            return CancelledExport();
+        }
         matrix_header.push_back(QString::number(class_label));
     }
     matrix_header.append(
@@ -110,6 +135,9 @@ OperationResult ReportExporter::ExportCsv(
     const int class_count = report.class_list.size();
     QVector<int> row_totals(class_count, 0);
     for (int row = 0; row < class_count; ++row) {
+        if (cancellation && cancellation()) {
+            return CancelledExport();
+        }
         QStringList fields = {QString::number(report.class_list[row])};
         for (int column = 0; column < class_count; ++column) {
             const int count = report.confusion_matrix[row][column];
@@ -139,6 +167,9 @@ OperationResult ReportExporter::ExportCsv(
         {"class_label", "sample_count", "error_count",
          "user_accuracy", "producer_accuracy"}));
     for (int index = 0; index < class_count; ++index) {
+        if (cancellation && cancellation()) {
+            return CancelledExport();
+        }
         const int class_label = report.class_list[index];
         lines.push_back(CsvLine(
             {QString::number(class_label),
@@ -154,6 +185,10 @@ OperationResult ReportExporter::ExportCsv(
         return OperationResult::Fail(
             "Cannot open report output file: " + file.errorString());
     }
+    if (cancellation && cancellation()) {
+        file.cancelWriting();
+        return CancelledExport();
+    }
     QByteArray output = QByteArray::fromHex("efbbbf");
     output += lines.join("\r\n").toUtf8();
     output += "\r\n";
@@ -161,6 +196,10 @@ OperationResult ReportExporter::ExportCsv(
         file.cancelWriting();
         return OperationResult::Fail(
             "Cannot write report output file: " + file.errorString());
+    }
+    if (cancellation && cancellation()) {
+        file.cancelWriting();
+        return CancelledExport();
     }
     if (!file.commit()) {
         return OperationResult::Fail(

@@ -30,18 +30,30 @@ struct ResultExportAvailability {
 
 class ResultPackageExporter {
 public:
+    /**
+     * @brief Provides the interpreted samples interface contract.
+     */
     static QVector<Sample> InterpretedSamples(
         const QVector<Sample>& samples);
 
+    /**
+     * @brief Provides the availability interface contract.
+     */
     static ResultExportAvailability Availability(
         const QVector<Sample>& samples,
         bool has_valid_accuracy_report);
 
+    /**
+     * @brief Exports interpretation csv to the requested destination.
+     */
     static OperationResult ExportInterpretationCsv(
         const QVector<Sample>& samples,
         const QString& file_path,
         int* exported_count = nullptr);
 
+    /**
+     * @brief Exports package to the requested destination.
+     */
     static OperationResult ExportPackage(
         const QString& task_name,
         const QVector<Sample>& samples,

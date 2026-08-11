@@ -139,6 +139,24 @@ OperationResult SamplingFactory::Generate(
     const SamplingParameters& parameters,
     QVector<Sample>* samples,
     const QVector<StratumPlanRow>* expected_plan) {
+    return Generate(
+        method,
+        raster_reader,
+        roi_reader,
+        parameters,
+        samples,
+        expected_plan,
+        {});
+}
+
+OperationResult SamplingFactory::Generate(
+    SamplingMethod method,
+    const RasterReader* raster_reader,
+    const VectorReader* roi_reader,
+    const SamplingParameters& parameters,
+    QVector<Sample>* samples,
+    const QVector<StratumPlanRow>* expected_plan,
+    const std::function<bool()>& cancellation) {
     if (samples == nullptr) {
         return OperationResult::Fail("Sample output is null");
     }
@@ -148,7 +166,7 @@ OperationResult SamplingFactory::Generate(
         configured_parameters.sample_count = parameters.sample_count;
         configured_parameters.random_seed = parameters.random_seed;
         SimpleRandomSampling algorithm(
-            raster_reader, roi_reader, configured_parameters);
+            raster_reader, roi_reader, configured_parameters, cancellation);
         return algorithm.Generate(samples);
     }
 
@@ -159,7 +177,7 @@ OperationResult SamplingFactory::Generate(
         configured_parameters.random_start = parameters.use_random_start_offset;
         configured_parameters.random_seed = parameters.random_seed;
         SystematicSampling algorithm(
-            raster_reader, roi_reader, configured_parameters);
+            raster_reader, roi_reader, configured_parameters, cancellation);
         return algorithm.Generate(samples);
     }
 
@@ -177,7 +195,11 @@ OperationResult SamplingFactory::Generate(
             return configuration_result;
         }
         StratifiedSampling algorithm(
-            raster_reader, roi_reader, active_strata, configured_parameters);
+            raster_reader,
+            roi_reader,
+            active_strata,
+            configured_parameters,
+            cancellation);
         if (expected_plan != nullptr) {
             QVector<StratumPlanRow> current_plan;
             const OperationResult plan_result = algorithm.BuildPlan(&current_plan);
@@ -209,7 +231,11 @@ OperationResult SamplingFactory::Generate(
         configured_parameters.samples_per_cluster = parameters.samples_per_cluster;
         configured_parameters.random_seed = parameters.random_seed;
         ClusterSampling algorithm(
-            raster_reader, roi_reader, &cluster_layer, configured_parameters);
+            raster_reader,
+            roi_reader,
+            &cluster_layer,
+            configured_parameters,
+            cancellation);
         return algorithm.Generate(samples);
     }
     return OperationResult::Fail("Sampling method is invalid");

@@ -126,11 +126,32 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\core\atomic_output.cc" />
+    <ClCompile Include="src\core\batch_job.cc" />
+    <ClCompile Include="src\core\batch_job_runner.cc" />
+    <ClCompile Include="src\core\batch_summary_writer.cc" />
     <ClCompile Include="src\core\crs_service.cc" />
+    <ClCompile Include="src\core\csv_batch_processor.cc" />
+    <ClCompile Include="src\core\dataset_inspector.cc" />
+    <ClCompile Include="src\core\raster_batch_processor.cc" />
     <ClCompile Include="src\core\result_package_exporter.cc" />
+    <ClCompile Include="src\core\sample_csv_stream.cc" />
+    <ClCompile Include="src\core\spatial_filter.cc" />
+    <ClCompile Include="src\core\vector_batch_processor.cc" />
     <ClCompile Include="src\ui\ui_theme.cc" />
+    <ClInclude Include="src\core\atomic_output.h" />
+    <ClInclude Include="src\core\batch_job.h" />
+    <QtMoc Include="src\core\batch_job_runner.h" />
+    <ClInclude Include="src\core\batch_summary_writer.h" />
     <ClInclude Include="src\core\crs_service.h" />
+    <ClInclude Include="src\core\csv_batch_processor.h" />
+    <ClInclude Include="src\core\dataset_inspector.h" />
+    <ClInclude Include="src\core\gdal_runtime.h" />
+    <ClInclude Include="src\core\raster_batch_processor.h" />
     <ClInclude Include="src\core\result_package_exporter.h" />
+    <ClInclude Include="src\core\sample_csv_stream.h" />
+    <ClInclude Include="src\core\spatial_filter.h" />
+    <ClInclude Include="src\core\vector_batch_processor.h" />
     <ClInclude Include="src\ui\ui_theme.h" />
     <QtRcc Include="src\resources\remote_sampling_validator.qrc" />
     <QtUic Include="src\ui\remote_sampling_validator.ui" />

@@ -20,8 +20,9 @@ long long GridCoordinateCount(double start, double maximum, double spacing) {
 SystematicSampling::SystematicSampling(
     const RasterReader* raster_reader,
     const VectorReader* roi_reader,
-    const SystematicSamplingParameters& parameters)
-    : SamplingEngine(raster_reader, roi_reader),
+    const SystematicSamplingParameters& parameters,
+    const std::function<bool()>& cancellation)
+    : SamplingEngine(raster_reader, roi_reader, cancellation),
       parameters_(parameters) {}
 
 OperationResult SystematicSampling::Generate(QVector<Sample>* samples) const {
@@ -67,8 +68,14 @@ OperationResult SystematicSampling::Generate(QVector<Sample>* samples) const {
 
     QVector<Sample> generated_samples;
     for (long long row = 0; row < row_count; ++row) {
+        if (IsCancellationRequested()) {
+            return OperationResult::Fail("Sampling cancelled");
+        }
         const double y = start_y + static_cast<double>(row) * parameters_.spacing_y;
         for (long long column = 0; column < column_count; ++column) {
+            if ((column & 255) == 0 && IsCancellationRequested()) {
+                return OperationResult::Fail("Sampling cancelled");
+            }
             const double x = start_x + static_cast<double>(column) * parameters_.spacing_x;
             if (!roi_reader_->Contains(x, y)) {
                 continue;

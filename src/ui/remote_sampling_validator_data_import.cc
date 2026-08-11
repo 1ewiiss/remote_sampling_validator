@@ -1304,15 +1304,16 @@ HandleExportSamplePoints() {
 	task_state_.sample_path =
 		absolute_path;
 
-	// 新导出的 CSV 中保存的是当前内存坐标，
-	// 因此 CSV 源 CRS 就是当前分类图 CRS。
-	task_state_.sample_source_crs_wkt =
-		raster_reader_->info()
-		.crs_info.normalized_wkt;
-
-	task_state_.sample_coordinate_crs_wkt =
-		raster_reader_->info()
-		.crs_info.normalized_wkt;
+	// 新导出的 CSV 保存当前内存坐标；通常应记录分类图 CRS，
+	// 但部分旧工程可以恢复样本而尚未重新打开分类图。
+	// 导出成功不应因缺少运行时 RasterReader 而崩溃；仅在目标
+	// CRS 确实可用时刷新元数据，否则保留工程中已有的 CRS 语义。
+	if (raster_reader_ != nullptr && raster_reader_->IsOpen()) {
+		const QString target_crs =
+			raster_reader_->info().crs_info.normalized_wkt;
+		task_state_.sample_source_crs_wkt = target_crs;
+		task_state_.sample_coordinate_crs_wkt = target_crs;
+	}
 
 	UpdateSampleLayerNode();
 	MarkDirty();
@@ -1736,35 +1737,6 @@ HandleConvertVectorFile() {
 		return;
 	}
 
-	const sampling::MapExtent empty_extent;
-
-	const sampling::CrsValidationResult
-		crs_validation =
-		sampling::CrsService::ValidateDataset(
-			source_path,
-			target_crs,
-			empty_extent,
-			false,
-			QString(),
-			sampling::CrsDatasetType::kVector);
-
-	if (!crs_validation.IsUsable()) {
-		QMessageBox::warning(
-			this,
-			tr("矢量 CRS 校验失败"),
-			crs_validation.errors.join(
-				QStringLiteral("\n")));
-		return;
-	}
-
-	if (!ConfirmCrsValidation(
-		this,
-		tr("确认矢量坐标转换"),
-		crs_validation,
-		false)) {
-		return;
-	}
-
 	QString selected_filter;
 
 	QString output_path =
@@ -1812,40 +1784,15 @@ HandleConvertVectorFile() {
 	statusBar()->showMessage(
 		tr("正在转换矢量坐标系……"));
 
-	const sampling::OperationResult result =
-		sampling::CrsService::ConvertVectorFile(
-			source_path,
-			output_path,
-			target_crs);
-
-	if (!result.ok) {
-		AppendLog(
-			tr("[坐标转换][矢量][错误] %1")
-			.arg(result.message));
-
-		QMessageBox::warning(
-			this,
-			tr("矢量坐标转换失败"),
-			result.message);
-
-		statusBar()->showMessage(
-			tr("矢量坐标转换失败"),
-			5000);
-		return;
-	}
-
-	AppendLog(
-		tr("[坐标转换][矢量] %1")
-		.arg(result.message));
-
-	QMessageBox::information(
-		this,
-		tr("矢量坐标转换完成"),
-		result.message);
-
-	statusBar()->showMessage(
-		tr("矢量坐标转换完成"),
-		5000);
+	sampling::BatchJobRequest request;
+	request.operation = sampling::BatchOperation::kReproject;
+	request.dataset_type = sampling::BatchDatasetType::kVector;
+	request.input_path = QFileInfo(source_path).absoluteFilePath();
+	request.output_path = QFileInfo(output_path).absoluteFilePath();
+	request.source_crs = QString();
+	request.target_crs = target_crs;
+	request.repair_geometry = true;
+	SubmitConversionJob(request);
 }
 
 void RemoteSamplingValidator::
@@ -1904,35 +1851,6 @@ HandleConvertRasterFile() {
 			this,
 			tr("缺少目标坐标系"),
 			tr("必须明确指定目标 EPSG 或 WKT。"));
-		return;
-	}
-
-	const sampling::MapExtent empty_extent;
-
-	const sampling::CrsValidationResult
-		crs_validation =
-		sampling::CrsService::ValidateDataset(
-			source_path,
-			target_crs,
-			empty_extent,
-			false,
-			QString(),
-			sampling::CrsDatasetType::kRaster);
-
-	if (!crs_validation.IsUsable()) {
-		QMessageBox::warning(
-			this,
-			tr("栅格 CRS 校验失败"),
-			crs_validation.errors.join(
-				QStringLiteral("\n")));
-		return;
-	}
-
-	if (!ConfirmCrsValidation(
-		this,
-		tr("确认栅格坐标转换"),
-		crs_validation,
-		false)) {
 		return;
 	}
 
@@ -2028,42 +1946,16 @@ HandleConvertRasterFile() {
 	statusBar()->showMessage(
 		tr("正在转换栅格坐标系……"));
 
-	const sampling::OperationResult result =
-		sampling::CrsService::ConvertRasterFile(
-			source_path,
-			output_path,
-			target_crs,
-			content_type,
-			resampling);
-
-	if (!result.ok) {
-		AppendLog(
-			tr("[坐标转换][栅格][错误] %1")
-			.arg(result.message));
-
-		QMessageBox::warning(
-			this,
-			tr("栅格坐标转换失败"),
-			result.message);
-
-		statusBar()->showMessage(
-			tr("栅格坐标转换失败"),
-			5000);
-		return;
-	}
-
-	AppendLog(
-		tr("[坐标转换][栅格] %1")
-		.arg(result.message));
-
-	QMessageBox::information(
-		this,
-		tr("栅格坐标转换完成"),
-		result.message);
-
-	statusBar()->showMessage(
-		tr("栅格坐标转换完成"),
-		5000);
+	sampling::BatchJobRequest request;
+	request.operation = sampling::BatchOperation::kReproject;
+	request.dataset_type = sampling::BatchDatasetType::kRaster;
+	request.input_path = QFileInfo(source_path).absoluteFilePath();
+	request.output_path = QFileInfo(output_path).absoluteFilePath();
+	request.source_crs = QString();
+	request.target_crs = target_crs;
+	request.raster_content = content_type;
+	request.resampling = resampling;
+	SubmitConversionJob(request);
 }
 
 void RemoteSamplingValidator::

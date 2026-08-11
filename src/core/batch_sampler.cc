@@ -6,7 +6,7 @@
 #include <QFileInfo>
 
 #include "raster_reader.h"
-#include "sample_io.h"
+#include "sample_csv_stream.h"
 #include "sampling_factory.h"
 #include "vector_reader.h"
 
@@ -30,6 +30,26 @@ OperationResult BatchSampler::Run(
     SamplingMethod method,
     const SamplingParameters& parameters,
     QVector<BatchSamplingTask>* tasks,
+    const BatchSamplingProgressCallback& progress_callback) {
+    return Run(
+        raster_reader,
+        roi_paths,
+        output_directory,
+        method,
+        parameters,
+        tasks,
+        BatchCancellationToken(),
+        progress_callback);
+}
+
+OperationResult BatchSampler::Run(
+    const RasterReader* raster_reader,
+    const QStringList& roi_paths,
+    const QString& output_directory,
+    SamplingMethod method,
+    const SamplingParameters& parameters,
+    QVector<BatchSamplingTask>* tasks,
+    const BatchCancellationToken& cancellation,
     const BatchSamplingProgressCallback& progress_callback) {
     if (tasks == nullptr) {
         return OperationResult::Fail("Batch task output is null");
@@ -69,6 +89,14 @@ OperationResult BatchSampler::Run(
     int completed_count = 0;
     int failed_count = 0;
     for (BatchSamplingTask& task : next_tasks) {
+        if (cancellation.IsCancelled()) {
+            task.status = BatchTaskStatus::kCancelled;
+            task.progress = 100;
+            task.error_message = "Batch sampling cancelled";
+            Notify(task, progress_callback);
+            *tasks = std::move(next_tasks);
+            return OperationResult::Fail("Batch sampling cancelled");
+        }
         task.status = BatchTaskStatus::kRunning;
         task.progress = 10;
         Notify(task, progress_callback);
@@ -92,10 +120,33 @@ OperationResult BatchSampler::Run(
         task.progress = 35;
         Notify(task, progress_callback);
 
+        if (cancellation.IsCancelled()) {
+            task.status = BatchTaskStatus::kCancelled;
+            task.progress = 100;
+            task.error_message = "Batch sampling cancelled";
+            Notify(task, progress_callback);
+            *tasks = std::move(next_tasks);
+            return OperationResult::Fail("Batch sampling cancelled");
+        }
+
         QVector<Sample> samples;
         result = SamplingFactory::Generate(
-            method, raster_reader, &roi_reader, parameters, &samples);
+            method,
+            raster_reader,
+            &roi_reader,
+            parameters,
+            &samples,
+            nullptr,
+            [&cancellation]() { return cancellation.IsCancelled(); });
         if (!result.ok) {
+            if (cancellation.IsCancelled()) {
+                task.status = BatchTaskStatus::kCancelled;
+                task.progress = 100;
+                task.error_message = "Batch sampling cancelled";
+                Notify(task, progress_callback);
+                *tasks = std::move(next_tasks);
+                return OperationResult::Fail("Batch sampling cancelled");
+            }
             task.status = BatchTaskStatus::kFailed;
             task.progress = 100;
             task.error_message = result.message;
@@ -106,7 +157,37 @@ OperationResult BatchSampler::Run(
         task.progress = 80;
         Notify(task, progress_callback);
 
-        result = SampleIo::ExportCsv(samples, task.output_path);
+        SampleCsvStreamWriter writer;
+        result = writer.Open(task.output_path);
+        for (const Sample& sample : samples) {
+            if (!result.ok) {
+                break;
+            }
+            if (cancellation.IsCancelled()) {
+                writer.Cancel();
+                task.status = BatchTaskStatus::kCancelled;
+                task.progress = 100;
+                task.error_message = "Batch sampling cancelled";
+                Notify(task, progress_callback);
+                *tasks = std::move(next_tasks);
+                return OperationResult::Fail("Batch sampling cancelled");
+            }
+            result = writer.Write(sample);
+        }
+        if (result.ok && cancellation.IsCancelled()) {
+            writer.Cancel();
+            task.status = BatchTaskStatus::kCancelled;
+            task.progress = 100;
+            task.error_message = "Batch sampling cancelled";
+            Notify(task, progress_callback);
+            *tasks = std::move(next_tasks);
+            return OperationResult::Fail("Batch sampling cancelled");
+        }
+        if (result.ok) {
+            result = writer.Commit();
+        } else {
+            writer.Cancel();
+        }
         if (!result.ok) {
             task.status = BatchTaskStatus::kFailed;
             task.progress = 100;

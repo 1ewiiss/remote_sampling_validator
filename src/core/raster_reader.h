@@ -33,31 +33,98 @@ struct RasterInfo {
     RasterExtent extent;
 };
 
+// Controls optional work performed while opening a raster. Interactive
+// callers keep the preview by default; batch inspection can skip all pixel
+// reads while still receiving complete geospatial metadata in RasterInfo.
+struct RasterOpenOptions {
+    bool build_preview = true;
+};
+
+/**
+ * @brief Unique owner of a GDAL raster dataset and its derived display data.
+ *
+ * Map coordinates use the raster CRS and pixel coordinates may be fractional.
+ * The GDAL handle and returned references stay owned by this instance. Move
+ * operations transfer that ownership; all access must remain on one worker
+ * thread unless the caller provides external synchronization.
+ */
 class RasterReader {
 public:
+    /**
+     * @brief Disables copying because the GDAL dataset handle has one owner.
+     */
     RasterReader() = default;
+    /**
+     * @brief Releases resources owned by this instance.
+     */
     ~RasterReader();
 
+    /**
+     * @brief Transfers the GDAL handle and cached metadata from @p other.
+     */
     RasterReader(const RasterReader&) = delete;
+    /**
+     * @brief Releases current state, then transfers ownership from @p other.
+     */
     RasterReader& operator=(const RasterReader&) = delete;
+    /**
+     * @brief Creates an instance with an empty, valid initial state.
+     */
     RasterReader(RasterReader&& other) noexcept;
+    /**
+     * @brief Transfers or disables assignment according to the declared ownership contract.
+     */
     RasterReader& operator=(RasterReader&& other) noexcept;
 
-    OperationResult Open(const QString& file_path);
+    /**
+     * @brief Opens a GDAL raster and optionally builds a bounded display preview.
+     * @return Success after atomically replacing reader state; on failure the
+     *         reader is closed and no GDAL handle escapes.
+     */
+    OperationResult Open(
+        const QString& file_path,
+        const RasterOpenOptions& options = {});
+    /**
+     * @brief Closes owned resources and resets the object to its empty state.
+     */
     void Close();
 
+    /**
+     * @brief Converts fractional pixel coordinates to map coordinates in the raster CRS.
+     */
     OperationResult PixelToGeo(double column, double row, double* x, double* y) const;
+    /**
+     * @brief Converts finite raster-CRS coordinates to fractional pixel coordinates.
+     */
     OperationResult GeoToPixel(double x, double y, double* column, double* row) const;
+    /**
+     * @brief Reads a classified pixel and reports no-data without changing reader state.
+     */
     OperationResult GetPixelValue(int column, int row, int* classified_label) const;
+    /**
+     * @brief Reads a classified pixel and reports no-data without changing reader state.
+     */
     OperationResult GetPixelValue(
         int column,
         int row,
         int* classified_label,
         bool* is_no_data) const;
+    /**
+     * @brief Reads the classified value at a finite raster-CRS coordinate.
+     */
     OperationResult GetValue(double x, double y, int* classified_label) const;
 
+    /**
+     * @brief Reports whether this instance currently owns an open dataset.
+     */
     bool IsOpen() const;
+    /**
+     * @brief Returns metadata owned by this reader until move, Close(), or Open().
+     */
     const RasterInfo& info() const;
+    /**
+     * @brief Returns preview data owned by this reader until state replacement.
+     */
     const RasterDisplayData& display_data() const;
 
 private:

@@ -12,6 +12,8 @@
 
 #include <QtGui/QImage>
 
+#include "gdal_runtime.h"
+
 namespace sampling {
 	namespace {
 
@@ -457,10 +459,12 @@ namespace sampling {
         return *this;
     }
 
-	OperationResult RasterReader::Open(const QString& file_path) {
+	OperationResult RasterReader::Open(
+        const QString& file_path,
+        const RasterOpenOptions& options) {
 		Close();
 
-		GDALAllRegister();
+		EnsureGdalInitialized();
 		dataset_ = GDALOpenEx(file_path.toUtf8().constData(), GDAL_OF_RASTER | GDAL_OF_READONLY, nullptr, nullptr, nullptr);
 		if (dataset_ == nullptr) {
 			return OperationResult::Fail("Cannot open raster file: " + file_path);
@@ -533,6 +537,23 @@ namespace sampling {
                 file_path);
         }
 
+        if (!std::all_of(
+                std::begin(raw_geo_transform),
+                std::end(raw_geo_transform),
+                [](double value) { return std::isfinite(value); })) {
+            Close();
+            return OperationResult::Fail(
+                "Raster geotransform contains a non-finite coefficient");
+        }
+
+        double inverse_geo_transform[6] = {};
+        if (!GDALInvGeoTransform(
+                raw_geo_transform, inverse_geo_transform)) {
+            Close();
+            return OperationResult::Fail(
+                "Raster geotransform is not invertible");
+        }
+
         std::copy(
             std::begin(raw_geo_transform),
             std::end(raw_geo_transform),
@@ -547,56 +568,57 @@ namespace sampling {
                 next_info.height);
 
         RasterDisplayData next_display_data;
+        if (options.build_preview) {
+            const OperationResult preview_result =
+                BuildRasterPreview(
+                    dataset,
+                    next_info,
+                    &next_display_data.preview);
 
-        const OperationResult preview_result =
-            BuildRasterPreview(
-                dataset,
-                next_info,
-                &next_display_data.preview);
+            if (!preview_result.ok) {
+                Close();
+                return preview_result;
+            }
 
-        if (!preview_result.ok) {
-            Close();
-            return preview_result;
-        }
+            next_display_data.extent = {
+                next_info.extent.min_x,
+                next_info.extent.min_y,
+                next_info.extent.max_x,
+                next_info.extent.max_y,
+            };
 
-        next_display_data.extent = {
-            next_info.extent.min_x,
-            next_info.extent.min_y,
-            next_info.extent.max_x,
-            next_info.extent.max_y,
-        };
+            next_display_data.coordinate_system =
+                next_info.projection_wkt;
 
-        next_display_data.coordinate_system =
-            next_info.projection_wkt;
+            const double column_scale =
+                static_cast<double>(next_info.width) /
+                static_cast<double>(
+                    next_display_data.preview.width());
 
-        const double column_scale =
-            static_cast<double>(next_info.width) /
-            static_cast<double>(
-                next_display_data.preview.width());
+            const double row_scale =
+                static_cast<double>(next_info.height) /
+                static_cast<double>(
+                    next_display_data.preview.height());
 
-        const double row_scale =
-            static_cast<double>(next_info.height) /
-            static_cast<double>(
-                next_display_data.preview.height());
+            const auto& transform =
+                next_info.geo_transform;
 
-        const auto& transform =
-            next_info.geo_transform;
+            next_display_data.image_to_map_transform =
+                QTransform(
+                    transform[1] * column_scale,
+                    transform[4] * column_scale,
+                    transform[2] * row_scale,
+                    transform[5] * row_scale,
+                    transform[0],
+                    transform[3]);
 
-        next_display_data.image_to_map_transform =
-            QTransform(
-                transform[1] * column_scale,
-                transform[4] * column_scale,
-                transform[2] * row_scale,
-                transform[5] * row_scale,
-                transform[0],
-                transform[3]);
-
-        if (!next_display_data
-            .image_to_map_transform
-            .isInvertible()) {
-            Close();
-            return OperationResult::Fail(
-                "Raster image-to-map transform is not invertible");
+            if (!next_display_data
+                .image_to_map_transform
+                .isInvertible()) {
+                Close();
+                return OperationResult::Fail(
+                    "Raster image-to-map transform is not invertible");
+            }
         }
 
         info_ = std::move(next_info);
