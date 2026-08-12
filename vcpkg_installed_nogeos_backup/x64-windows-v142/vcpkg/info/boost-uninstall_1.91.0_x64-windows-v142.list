@@ -1,0 +1,7 @@
+x64-windows-v142/
+x64-windows-v142/share/
+x64-windows-v142/share/boost-uninstall/
+x64-windows-v142/share/boost-uninstall/vcpkg.spdx.json
+x64-windows-v142/share/boost-uninstall/vcpkg_abi_info.txt
+x64-windows-v142/share/boost/
+x64-windows-v142/share/boost/vcpkg-cmake-wrapper.cmake

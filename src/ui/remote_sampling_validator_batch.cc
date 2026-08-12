@@ -5,6 +5,7 @@
 #include "src/core/batch_job_runner.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QLocale>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -245,6 +246,7 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
 
     batch_concurrency_spin_box_ = new QSpinBox(batch_configuration_widget_);
     batch_concurrency_spin_box_->setObjectName("batch_concurrency_spin_box");
+    batch_concurrency_spin_box_->setLocale(QLocale::c());
     batch_concurrency_spin_box_->setRange(1, 8);
     batch_concurrency_spin_box_->setFixedWidth(90);
 

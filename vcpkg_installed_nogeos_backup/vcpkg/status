@@ -1,0 +1,903 @@
+Package: vcpkg-cmake-config
+Version: 2024-05-23
+Architecture: x64-windows
+Multi-Arch: same
+Abi: 1b115e07875b8efed7e6dd8c2c527ba4a9ddc30276092be564a4f286d3be5490
+Status: install ok installed
+
+Package: vcpkg-cmake
+Version: 2024-04-23
+Architecture: x64-windows
+Multi-Arch: same
+Abi: 9869b04895f49ffee5b5391674a725e44d8167803edb7aff8051ba065b412576
+Status: install ok installed
+
+Package: zstd
+Version: 1.5.7
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: baa848a7d8ffe5ba364564c7a4450160c8c589f8aa8b81e225f4881bd20b3b7d
+Description: Zstandard - Fast real-time compression algorithm
+Status: purge ok not-installed
+
+Package: libwebp
+Version: 1.6.0
+Port-Version: 2
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 32983789de3d2a763a635517deb7cc7ff42e6b1834403845a23d8687f1a57a01
+Description: WebP codec: library to encode and decode images in WebP format
+Default-Features: libwebpmux, nearlossless, simd
+Status: purge ok not-installed
+
+Package: libwebp
+Feature: libwebpmux
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Build the libwebpmux library
+Status: purge ok not-installed
+
+Package: libwebp
+Feature: nearlossless
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable near-lossless encoding
+Status: purge ok not-installed
+
+Package: libwebp
+Feature: simd
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable any SIMD optimization.
+Status: purge ok not-installed
+
+Package: libwebp
+Feature: unicode
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Build Unicode executables. (Adds definition UNICODE and _UNICODE)
+Status: purge ok not-installed
+
+Package: sqlite3
+Version: 3.53.3
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: ffcc346940ca4ec94b99d634e78a588f134c9fdeac0ea6cf97d9c642dc68e1b5
+Description: SQLite is a software library that implements a self-contained, serverless, zero-configuration, transactional SQL database engine.
+Default-Features: json1
+Status: install ok installed
+
+Package: sqlite3
+Feature: json1
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable JSON functionality for sqlite3
+Status: install ok installed
+
+Package: sqlite3
+Feature: rtree
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable the RTREE extension
+Status: purge ok not-installed
+
+Package: qhull
+Version: 8.0.2
+Port-Version: 6
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 218efa9f9ad1f5f0ef56dfd8cc8897a480a8bddd7e4934bc6e3e6e7a4f0c9daa
+Description: computes the convex hull, Delaunay triangulation, Voronoi diagram
+Status: purge ok not-installed
+
+Package: zlib
+Version: 1.3.2
+Port-Version: 1
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 4ad95f15c8b54589362dbd46f44878e4ea1d1097ca4004048a92fef23603ad44
+Description: A compression library
+Status: install ok installed
+
+Package: vcpkg-cmake-get-vars
+Version: 2025-05-29
+Depends: vcpkg-cmake
+Architecture: x64-windows
+Multi-Arch: same
+Abi: db24250f5fb391b6a1090824497deb8006ee55a15316aa94d7a81fb611119851
+Status: install ok installed
+
+Package: openssl
+Version: 3.6.3
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows, vcpkg-cmake-get-vars:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: cb2383edb91d97ee81d73cf165f306f42eb69d87a2915da026ed1996f2eeb1b9
+Description: OpenSSL is an open source project that provides a robust, commercial-grade, and full-featured toolkit for the Transport Layer Security (TLS) and Secure Sockets Layer (SSL) protocols. It is also a general-purpose cryptography library.
+Status: purge ok not-installed
+
+Package: lz4
+Version: 1.10.0
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 86f31d052f70d1ae31b08c4fab3f9af60d694f945b82700b8d36024252cf9d2f
+Description: Lossless compression algorithm, providing compression speed at 400 MB/s per core.
+Status: purge ok not-installed
+
+Package: vcpkg-tool-meson
+Version: 1.9.0
+Port-Version: 10
+Depends: vcpkg-cmake-get-vars
+Architecture: x64-windows
+Multi-Arch: same
+Abi: 50834e35e62ea3d457a9d78f8ca61c165f17b054319f094f46b1aec5b2f21a6a
+Description: Meson build system
+Status: install ok installed
+
+Package: libpq
+Version: 18.4
+Depends: vcpkg-cmake-get-vars:x64-windows, vcpkg-tool-meson:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 0f2e8ba17426ad2fb1d6c9dff031a85bc0c16a1f997b1a9fbe0e1427af69fd02
+Description: The official database access API of postgresql
+Default-Features: lz4, openssl, zlib
+Status: purge ok not-installed
+
+Package: libpq
+Feature: lz4
+Depends: lz4
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use lz4
+Status: purge ok not-installed
+
+Package: libpq
+Feature: openssl
+Depends: openssl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: support for encrypted client connections and random number generation on platforms that do not have "/dev/urandom" (except windows)
+Status: purge ok not-installed
+
+Package: libpq
+Feature: zlib
+Depends: zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use zlib
+Status: purge ok not-installed
+
+Package: libpng
+Version: 1.6.58
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows, zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: bbec12106e9d14811e3743bf92c60e362253edba7925fc0c08af0aa84435ed10
+Description: libpng is a library implementing an interface for reading and writing PNG (Portable Network Graphics) format files
+Status: purge ok not-installed
+
+Package: pcre2
+Version: 10.47
+Port-Version: 1
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 8f01842678c1f16da5146de08605237a4e5e8df3f2c06baa13867758c32d89d2
+Description: Regular Expression pattern matching using the same syntax and semantics as Perl 5.
+Default-Features: platform-default-features
+Status: purge ok not-installed
+
+Package: pcre2
+Feature: jit
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable support for Just-In-Time compiling regex matchers
+Status: purge ok not-installed
+
+Package: pcre2
+Feature: platform-default-features
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable default features
+Status: purge ok not-installed
+
+Package: openjpeg
+Version: 2.5.4
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 132b49c204095f5ea9188b0f81d75f00054bc814cf82b4fbd0bf6ffde0d71100
+Description: OpenJPEG is an open-source JPEG 2000 codec written in C language. It has been developed in order to promote the use of JPEG 2000, a still-image compression standard from the Joint Photographic Experts Group (JPEG). Since April 2015, it is officially recognized by ISO/IEC and ITU-T as a JPEG 2000 Reference Software.
+Status: purge ok not-installed
+
+Package: libaec
+Version: 1.1.7
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: fdb2531354ac136f3de12622632b8753e61e67c97e1a4d508e6baa788d8a46e7
+Description: Adaptive Entropy Coding library
+Status: purge ok not-installed
+
+Package: hdf5
+Version: 2.1.1
+Port-Version: 1
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 830089b9b68203c89066e27853104674ab1bc660e92c579168af79c21425de0d
+Description: HDF5 is a data model, library, and file format for storing and managing data
+Default-Features: szip, zlib
+Status: purge ok not-installed
+
+Package: hdf5
+Feature: cpp
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Builds cpp lib
+Status: purge ok not-installed
+
+Package: hdf5
+Feature: hl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Build HIGH Level HDF5 Library
+Status: purge ok not-installed
+
+Package: hdf5
+Feature: szip
+Depends: libaec
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Build with szip
+Status: purge ok not-installed
+
+Package: hdf5
+Feature: zlib
+Depends: zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Build with zlib
+Status: purge ok not-installed
+
+Package: curl
+Version: 8.21.0
+Port-Version: 1
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows, zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: ed1d06000a01272bb699cba1776f627e34ab4994e741bf52eb38313259a68e09
+Description: A library for transferring data with URLs
+Default-Features: non-http, ssl
+Status: purge ok not-installed
+
+Package: curl
+Feature: non-http
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enables protocols beyond HTTP/HTTPS/HTTP2/HTTP3
+Status: purge ok not-installed
+
+Package: curl
+Feature: ssl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Default SSL / TLS implementation.
+Status: purge ok not-installed
+
+Package: curl
+Feature: sspi
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: SSPI support
+Status: purge ok not-installed
+
+Package: tinyxml2
+Version: 11.0.0
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 167faa6d14960a522953ff64d9c5c8a504eab914f16fd6225ffc39d348717e05
+Description: A simple, small, efficient, C++ XML parser
+Status: purge ok not-installed
+
+Package: netcdf-c
+Version: 4.9.3
+Port-Version: 3
+Depends: tinyxml2, vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows, zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: b60723bbb6b012f79f5c04db2bce4382c691f920b646e8cec85e06dfb0b50654
+Description: A set of self-describing, machine-independent data formats that support the creation, access, and sharing of array-oriented scientific data.
+Default-Features: dap, nczarr, netcdf-4
+Status: purge ok not-installed
+
+Package: netcdf-c
+Feature: dap
+Depends: curl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: DAP remote access client support
+Status: purge ok not-installed
+
+Package: netcdf-c
+Feature: nczarr
+Depends: curl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: NCZarr cloud storage access support
+Status: purge ok not-installed
+
+Package: netcdf-c
+Feature: netcdf-4
+Depends: hdf5
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: netCDF-4 support
+Status: purge ok not-installed
+
+Package: liblzma
+Version: 5.8.3
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: eb0e0897b5a7eeb7462faf88af82f0711a855d91feef8feee5ef2ed110ec48e3
+Description: Compression library with an API similar to that of zlib.
+Status: install ok installed
+
+Package: vcpkg-make
+Version: 2026-01-01
+Depends: vcpkg-cmake-get-vars
+Architecture: x64-windows
+Multi-Arch: same
+Abi: 937f1ad234b44a27bac61ba26852442baae89403ef6edccb791fd1dce16595ec
+Status: purge ok not-installed
+
+Package: libiconv
+Version: 1.19
+Depends: vcpkg-make:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 9a410cdadeeb60073a5ad0d741818f92162cef0b984deee946b92f22a3ef94a3
+Description: iconv() text conversion.
+    This port installs GNU libiconv if the system C runtime doesn't provide a suitable iconv() implementation.
+Status: purge ok not-installed
+
+Package: libxml2
+Version: 2.15.3
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 3684d88bc5ddcab6334c64af4c3e6a279eb4ad672f0f35f2556ef4b170a91b91
+Description: Libxml2 is the XML C parser and toolkit developed for the Gnome project (but usable outside of the Gnome platform).
+Default-Features: iconv, zlib
+Status: purge ok not-installed
+
+Package: libxml2
+Feature: iconv
+Depends: libiconv
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Add ICONV support
+Status: purge ok not-installed
+
+Package: libxml2
+Feature: zlib
+Depends: zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use ZLib
+Status: purge ok not-installed
+
+Package: minizip
+Version: 1.3.2
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows, vcpkg-cmake-get-vars:x64-windows, zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 3cde292009e7ce954965fccb307f891196e8ab1564f10e7b025ec953cf3488cd
+Description: Minizip zip file manipulation library
+Status: purge ok not-installed
+
+Package: expat
+Version: 2.8.2
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: bc3a6a60fa15e9589fb9351fa66e237880522b2b58a66409f95d314f0d7b67da
+Description: XML parser library written in C
+Status: purge ok not-installed
+
+Package: freexl
+Version: 2.0.0
+Port-Version: 2
+Depends: expat, libiconv, minizip, vcpkg-make:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 4e23a7c3ddf0f7a9ce4825404cb06c1bf6338946fe3d3abe027639200f032d26
+Description: FreeXL is an open source library to extract valid data from within an Excel (.xls) spreadsheet
+Status: purge ok not-installed
+
+Package: pkgconf
+Version: 2.5.1
+Port-Version: 4
+Depends: vcpkg-tool-meson
+Architecture: x64-windows
+Multi-Arch: same
+Abi: fce4d3ee5a2305a238677cd6c8d7960b7f9fc775a16b5bde881c4f85499f59db
+Description: pkgconf is a program which helps to configure compiler and linker flags for development libraries. It is similar to pkg-config from freedesktop.org.
+Status: install ok installed
+
+Package: vcpkg-pkgconfig-get-modules
+Version: 2024-04-03
+Depends: pkgconf
+Architecture: x64-windows
+Multi-Arch: same
+Abi: 480763de8f8eef08035643d425f0c8d8962600867042bfb8d9fd343fa1b5bbfa
+Status: install ok installed
+
+Package: libjpeg-turbo
+Version: 3.2.0
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: a500fff1cf61d431154b4c3a8928a57e1f50cd054c48c281053c54ee6723ed97
+Description: libjpeg-turbo is a JPEG image codec that uses SIMD instructions (MMX, SSE2, NEON, AltiVec) to accelerate baseline JPEG compression and decompression on x86, x86-64, ARM, and PowerPC systems.
+Status: install ok installed
+
+Package: tiff
+Version: 4.7.1
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: dc223e8758c23543847a9669f2946f0cdc43272043b89ee9e5529daf2f3fce66
+Description: A library that supports the manipulation of TIFF image files
+Default-Features: jpeg, lzma, zip
+Status: install ok installed
+
+Package: tiff
+Feature: jpeg
+Depends: libjpeg-turbo
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Support JPEG compression in TIFF image files
+Status: install ok installed
+
+Package: tiff
+Feature: lzma
+Depends: liblzma
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Support LZMA compression in TIFF image files
+Status: install ok installed
+
+Package: tiff
+Feature: zip
+Depends: zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Support ZIP/deflate compression in TIFF image files
+Status: install ok installed
+
+Package: sqlite3
+Version: 3.53.3
+Depends: vcpkg-cmake, vcpkg-cmake-config
+Architecture: x64-windows
+Multi-Arch: same
+Abi: 44cc424e325a2dbb1bab39576dd61e639e9004d006c1088680443c5c0e6eabc2
+Description: SQLite is a software library that implements a self-contained, serverless, zero-configuration, transactional SQL database engine.
+Default-Features: json1
+Status: install ok installed
+
+Package: sqlite3
+Feature: json1
+Architecture: x64-windows
+Multi-Arch: same
+Description: Enable JSON functionality for sqlite3
+Status: install ok installed
+
+Package: sqlite3
+Feature: tool
+Architecture: x64-windows
+Multi-Arch: same
+Description: Build sqlite3 executable
+Status: install ok installed
+
+Package: nlohmann-json
+Version: 3.12.0
+Port-Version: 2
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: efe5f2112d5d78ff813a039674c3469824118add02134753ba3cf21498e4bd09
+Description: JSON for Modern C++
+Status: install ok installed
+
+Package: proj
+Version: 9.8.1
+Depends: nlohmann-json, sqlite3:x64-windows, sqlite3, vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: b6102801481d08823a2a113ae05027e402d0d299f9a14cc3404e302d31184ed8
+Description: PROJ library for cartographic projections
+Default-Features: net, tiff
+Status: install ok installed
+
+Package: proj
+Feature: net
+Depends: curl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable network support
+Status: purge ok not-installed
+
+Package: proj
+Feature: tiff
+Depends: tiff
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable TIFF support to read some grids
+Status: install ok installed
+
+Package: geos
+Version: 3.14.1
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: ac8696b0c8ebd8b82baee256e0edf1bb5e3db85d4f3287b7c9611388b0a4d123
+Description: Geometry Engine Open Source
+Status: purge ok not-installed
+
+Package: libspatialite
+Version: 5.1.0
+Port-Version: 7
+Depends: geos, libiconv, libxml2, proj, sqlite3, vcpkg-pkgconfig-get-modules:x64-windows, zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 225aa8d1f9fb2eb3531f650f02c78499d8608278ec13217576f9ca3bf34c123f
+Description: SpatiaLite is an open source library intended to extend the SQLite core to support fully fledged Spatial SQL capabilities.
+Default-Features: freexl
+Status: purge ok not-installed
+
+Package: libspatialite
+Feature: freexl
+Depends: freexl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: FreeXL spreadsheet file support.
+Status: purge ok not-installed
+
+Package: uriparser
+Version: 1.0.2
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: f29ee8490bb958ba788d0d3db7408c1a69bb3f77d845edf933641c1633fd2925
+Description: Strictly RFC 3986 compliant URI parsing and handling library written in C89.
+Status: purge ok not-installed
+
+Package: vcpkg-boost
+Version: 2025-03-29
+Depends: vcpkg-cmake, vcpkg-cmake-config
+Architecture: x64-windows
+Multi-Arch: same
+Abi: 889df48bbfd3745280bf93ac79483fb4ae2fcf3f36ab065ca464feb5c156d2f5
+Status: purge ok not-installed
+
+Package: boost-uninstall
+Version: 1.91.0
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 8da453a489746cddc6d2cd334da977f28f15edffed8a1285d42f1d7c0ba8e8b6
+Description: Internal vcpkg port used to uninstall Boost
+Status: purge ok not-installed
+
+Package: boost-cmake
+Version: 1.91.0
+Depends: boost-uninstall, vcpkg-boost:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 227188c9bbc993901c4ba7635e199ea1d4ab9b6b29f6e5971afea7b03cd287df
+Description: Boost cmake module
+Status: purge ok not-installed
+
+Package: boost-headers
+Version: 1.91.0
+Depends: boost-cmake
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 3a88a6f15a9a17b04949d36b0dbdc360cecaf8e7531db1223da502c858dbcab3
+Description: Boost headers module
+Status: purge ok not-installed
+
+Package: boost-config
+Version: 1.91.0
+Depends: boost-cmake, boost-headers
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: d549d841eae0d7e24dd9d5be96a5449a7d71cab5bec082c4bc0e44d019ae138f
+Description: Boost config module
+Status: purge ok not-installed
+
+Package: boost-assert
+Version: 1.91.0
+Depends: boost-cmake, boost-config, boost-headers
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 8de300c3514fc29c7564fc02eaaa2feb493aa009c14ef3daa9bb3ef8e4ab837a
+Description: Boost assert module
+Status: purge ok not-installed
+
+Package: boost-throw-exception
+Version: 1.91.0
+Depends: boost-assert, boost-cmake, boost-config, boost-headers
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: eb5f2108f191a42c631d887fbf1d66197792f812d38d007f03d1bca3e9dc7f93
+Description: Boost throw_exception module
+Status: purge ok not-installed
+
+Package: boost-core
+Version: 1.91.0
+Depends: boost-assert, boost-cmake, boost-config, boost-headers, boost-throw-exception
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 3b8578409980c1c3fa5e73175adf13b27feaf0a226f480092ab3828f57234827
+Description: Boost core module
+Status: purge ok not-installed
+
+Package: boost-smart-ptr
+Version: 1.91.0
+Depends: boost-assert, boost-cmake, boost-config, boost-core, boost-headers, boost-throw-exception
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 6e8cca988d3c1ae0e0ef6a1e46a44b7fb92433bc21c884595222dec1a24933ce
+Description: Boost smart_ptr module
+Status: purge ok not-installed
+
+Package: libkml
+Version: 1.3.0
+Port-Version: 14
+Depends: boost-smart-ptr, expat, minizip, uriparser, vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows, zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 8874cf5151d6f6943b3fdab3b0af0725cfaa3d2e039be5ee563dc6059ea0a888
+Description: Reference implementation of OGC KML 2.2
+Status: purge ok not-installed
+
+Package: lerc
+Version: 4.1.1
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: be02ece67963a8346c8ebd6d33a5c3010f9c7ac2e1a7f18dfa42c771d5ab3488
+Description: An open-source image or raster format which supports rapid encoding and decoding for any pixel type
+Status: purge ok not-installed
+
+Package: giflib
+Version: 6.1.3
+Depends: vcpkg-cmake:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 5c84f80aeafb27cf0c69736ee63f40c999378e593c0fb3885fdc2dcdcaea1875
+Description: A library for reading and writing gif images.
+Status: purge ok not-installed
+
+Package: libgeotiff
+Version: 1.7.4
+Depends: proj, tiff, vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: fed0b9b2f5a3f89f594ff87a92f8a066530d883c32b75d8c854449161f80f805
+Description: Libgeotiff is an open source library on top of libtiff for reading and writing GeoTIFF information tags.
+Status: install ok installed
+
+Package: json-c
+Version: 0.18-20240915
+Depends: vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: cfeaead4252be6b268c2b766398fcfb28e6cb54f106878a25088e81682fb0ad0
+Description: A JSON implementation in C
+Status: install ok installed
+
+Package: gdal
+Version: 3.12.4
+Port-Version: 2
+Depends: json-c, libgeotiff, pkgconf:x64-windows, proj, tiff, vcpkg-cmake:x64-windows, vcpkg-cmake-config:x64-windows, vcpkg-pkgconfig-get-modules:x64-windows, zlib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Abi: 9c642c761f189abf76f8409bf87ced3ffaef01215f63f33079323f69e8ea3ade
+Description: The Geographic Data Abstraction Library for reading and writing geospatial raster and vector data
+Default-Features: gif, hdf5, iconv, libkml, libspatialite, libxml2, lzma, netcdf, openjpeg, openssl, pcre2, postgresql, recommended-features, webp, zstd
+Status: install ok installed
+
+Package: gdal
+Feature: curl
+Depends: curl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable CURL network support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: expat
+Depends: expat
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use EXPAT library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: geos
+Depends: geos
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable GEOS support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: gif
+Depends: giflib
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable GIF support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: hdf5
+Depends: hdf5
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable HDF5 support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: iconv
+Depends: libiconv
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use iconv library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: jpeg
+Depends: libjpeg-turbo
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use JPEG compression library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: lerc
+Depends: lerc
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable LERC support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: libkml
+Depends: libkml
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable the LibKML driver
+Status: purge ok not-installed
+
+Package: gdal
+Feature: libspatialite
+Depends: libspatialite
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Create or update SpatiaLite databases using libspatialite
+Status: purge ok not-installed
+
+Package: gdal
+Feature: libxml2
+Depends: libxml2
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use LibXML2 library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: lzma
+Depends: liblzma
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use LZMA library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: netcdf
+Depends: netcdf-c
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable NetCDF support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: openjpeg
+Depends: openjpeg
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use OpenJPEG library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: openssl
+Depends: openssl
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use OpenSSL library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: pcre2
+Depends: pcre2
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable PCRE2 support for sqlite3
+Status: purge ok not-installed
+
+Package: gdal
+Feature: png
+Depends: libpng
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use PNG compression library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: postgresql
+Depends: libpq
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable PostgreSQL support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: qhull
+Depends: qhull
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use QHULL library
+Status: purge ok not-installed
+
+Package: gdal
+Feature: recommended-features
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Features that are explicity marked as recommended by GDAL.
+Status: purge ok not-installed
+
+Package: gdal
+Feature: sqlite3
+Depends: sqlite3
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable SQLite3 support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: webp
+Depends: libwebp
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Enable WEBP support
+Status: purge ok not-installed
+
+Package: gdal
+Feature: zstd
+Depends: zstd
+Architecture: x64-windows-v142
+Multi-Arch: same
+Description: Use ZSTD library
+Status: purge ok not-installed
+
