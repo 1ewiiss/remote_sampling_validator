@@ -117,6 +117,9 @@ RemoteSamplingValidator::~RemoteSamplingValidator() {
 	if (cluster_refresh_thread_.joinable()) {
 		cluster_refresh_thread_.join();
 	}
+	if (sample_generation_thread_.joinable()) {
+		sample_generation_thread_.join();
+	}
 
 	delete ui_;
 }

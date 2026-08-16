@@ -2,14 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <utility>
 
 #include <cpl_conv.h>
 #include <cpl_quad_tree.h>
+#include <gdal_alg.h>
 #include <gdal_priv.h>
 
 #include "gdal_runtime.h"
+#include "raster_reader.h"
 
 namespace sampling {
 namespace {
@@ -953,6 +956,148 @@ bool VectorReader::Contains(double x, double y) const {
     }
     CPLFree(candidates);
     return contains;
+}
+
+OperationResult VectorReader::BuildPixelMask(
+    const RasterInfo& raster_info,
+    PixelMask* mask) const {
+    if (mask == nullptr) {
+        return OperationResult::Fail("Pixel mask output is null");
+    }
+    if (!IsOpen()) {
+        return OperationResult::Fail("Study area is not open");
+    }
+    if (!raster_info.has_geo_transform
+        || raster_info.width <= 0 || raster_info.height <= 0) {
+        return OperationResult::Fail("Raster grid is invalid");
+    }
+
+    EnsureGdalInitialized();
+
+    double inverse_geo_transform[6];
+    if (!GDALInvGeoTransform(
+            raster_info.geo_transform.data(), inverse_geo_transform)) {
+        return OperationResult::Fail("Raster geotransform is not invertible");
+    }
+
+    const auto to_pixel = [&inverse_geo_transform](
+                              double x, double y,
+                              double* column, double* row) {
+        *column = inverse_geo_transform[0]
+                  + x * inverse_geo_transform[1]
+                  + y * inverse_geo_transform[2];
+        *row = inverse_geo_transform[3]
+               + x * inverse_geo_transform[4]
+               + y * inverse_geo_transform[5];
+    };
+
+    const VectorExtent& extent = info_.extent;
+    const double xs[2] = {extent.min_x, extent.max_x};
+    const double ys[2] = {extent.min_y, extent.max_y};
+    double min_column = std::numeric_limits<double>::infinity();
+    double max_column = -std::numeric_limits<double>::infinity();
+    double min_row = std::numeric_limits<double>::infinity();
+    double max_row = -std::numeric_limits<double>::infinity();
+    for (double x : xs) {
+        for (double y : ys) {
+            double column = 0.0;
+            double row = 0.0;
+            to_pixel(x, y, &column, &row);
+            min_column = std::min(min_column, column);
+            max_column = std::max(max_column, column);
+            min_row = std::min(min_row, row);
+            max_row = std::max(max_row, row);
+        }
+    }
+
+    const int column_min = std::max(
+        0, static_cast<int>(std::floor(min_column)));
+    const int column_max = std::min(
+        raster_info.width - 1, static_cast<int>(std::ceil(max_column)));
+    const int row_min = std::max(
+        0, static_cast<int>(std::floor(min_row)));
+    const int row_max = std::min(
+        raster_info.height - 1, static_cast<int>(std::ceil(max_row)));
+    if (column_min > column_max || row_min > row_max) {
+        *mask = PixelMask();
+        return OperationResult::Ok("Study area is outside the raster");
+    }
+
+    const int mask_width = column_max - column_min + 1;
+    const int mask_height = row_max - row_min + 1;
+    const std::array<double, 6>& raster_gt = raster_info.geo_transform;
+    double mask_geo_transform[6] = {
+        raster_gt[0] + column_min * raster_gt[1]
+            + row_min * raster_gt[2],
+        raster_gt[1],
+        raster_gt[2],
+        raster_gt[3] + column_min * raster_gt[4]
+            + row_min * raster_gt[5],
+        raster_gt[4],
+        raster_gt[5],
+    };
+
+    GDALDriver* driver = GetGDALDriverManager()->GetDriverByName("MEM");
+    if (driver == nullptr) {
+        return OperationResult::Fail("MEM driver is unavailable");
+    }
+    GDALDataset* dataset = driver->Create(
+        "", mask_width, mask_height, 1, GDT_Byte, nullptr);
+    if (dataset == nullptr) {
+        return OperationResult::Fail("Cannot create in-memory mask dataset");
+    }
+    dataset->SetGeoTransform(mask_geo_transform);
+    if (!raster_info.projection_wkt.isEmpty()) {
+        dataset->SetProjection(
+            raster_info.projection_wkt.toUtf8().constData());
+    }
+
+    std::vector<OGRGeometryH> geometry_handles;
+    geometry_handles.reserve(geometries_.size());
+    for (OGRGeometry* geometry : geometries_) {
+        geometry_handles.push_back(static_cast<OGRGeometryH>(geometry));
+    }
+    std::vector<double> burn_values(geometry_handles.size(), 1.0);
+    int band_index = 1;
+    const CPLErr rasterize_result = GDALRasterizeGeometries(
+        static_cast<GDALDatasetH>(dataset),
+        1,
+        &band_index,
+        static_cast<int>(geometry_handles.size()),
+        geometry_handles.data(),
+        nullptr,
+        nullptr,
+        burn_values.data(),
+        nullptr,
+        nullptr,
+        nullptr);
+    if (rasterize_result != CE_None) {
+        GDALClose(dataset);
+        return OperationResult::Fail("Cannot rasterize study area mask");
+    }
+
+    PixelMask next_mask;
+    next_mask.column_offset = column_min;
+    next_mask.row_offset = row_min;
+    next_mask.width = mask_width;
+    next_mask.height = mask_height;
+    next_mask.data.assign(
+        static_cast<std::size_t>(mask_width) * mask_height, 0);
+    GDALRasterBand* band = dataset->GetRasterBand(1);
+    if (band == nullptr) {
+        GDALClose(dataset);
+        return OperationResult::Fail("Cannot access mask band");
+    }
+    const CPLErr read_result = band->RasterIO(
+        GF_Read, 0, 0, mask_width, mask_height, next_mask.data.data(),
+        mask_width, mask_height, GDT_Byte, 0, 0, nullptr);
+    GDALClose(dataset);
+    if (read_result != CE_None) {
+        return OperationResult::Fail("Cannot read study area mask");
+    }
+
+    *mask = std::move(next_mask);
+    return OperationResult::Ok("Study area mask built successfully");
 }
 
 bool VectorReader::Intersects(const OGRGeometry* geometry) const {

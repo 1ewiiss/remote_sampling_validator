@@ -3214,8 +3214,22 @@ HandleGenerateSamples() {
 			sampling_method_combo_box_->
 			currentData().toInt());
 
-	// 只能向临时容器写入。B 失败时绝不能动 task_state_。
-	QVector<sampling::Sample> next_samples;
+	const QString raster_file_path =
+		raster_reader_->info().file_path;
+	const QString roi_file_path =
+		vector_reader_->info().file_path;
+	const QString target_projection_wkt =
+		raster_reader_->info().projection_wkt;
+	const sampling::SamplingParameters snapshot =
+		parameters;
+	QVector<sampling::StratumPlanRow> expected_plan =
+		method == sampling::SamplingMethod::kStratified
+		? stratum_plan_
+		: QVector<sampling::StratumPlanRow>();
+
+	++sample_generation_generation_;
+	const quint64 generation =
+		sample_generation_generation_;
 
 	SetSamplingBusy(
 		true,
@@ -3224,23 +3238,84 @@ HandleGenerateSamples() {
 	statusBar()->showMessage(
 		tr("正在生成样本……"));
 
-	QCoreApplication::processEvents(
-		QEventLoop::ExcludeUserInputEvents);
+	if (sample_generation_thread_.joinable()) {
+		sample_generation_thread_.join();
+	}
 
-	const sampling::OperationResult result =
-		RequestSamplesFromStudentB(
-			method,
-			parameters,
-			&next_samples);
+	sample_generation_thread_ = std::thread(
+		[this, generation, method, raster_file_path,
+			roi_file_path, target_projection_wkt,
+			snapshot, expected_plan]() {
+			sampling::RasterReader raster_reader;
+			sampling::VectorReader roi_reader;
+
+			bool ok = false;
+			QString message;
+			QVector<sampling::Sample> next_samples;
+
+			sampling::OperationResult result =
+				raster_reader.Open(raster_file_path);
+			if (result.ok) {
+				result = roi_reader.OpenRoi(
+					roi_file_path,
+					target_projection_wkt);
+			}
+			if (result.ok) {
+				const QVector<sampling::StratumPlanRow>*
+					plan_pointer =
+						method == sampling::SamplingMethod::kStratified
+						? &expected_plan
+						: nullptr;
+				result = sampling::SamplingFactory::Generate(
+					method,
+					&raster_reader,
+					&roi_reader,
+					snapshot,
+					&next_samples,
+					plan_pointer);
+			}
+
+			ok = result.ok;
+			message = result.message;
+
+			QMetaObject::invokeMethod(
+				this,
+				[this, generation, method, ok, message,
+					next_samples]() {
+					ApplySampleGenerationResult(
+						generation,
+						method,
+						ok,
+						message,
+						next_samples);
+				},
+				Qt::QueuedConnection);
+		});
+}
+
+void RemoteSamplingValidator::
+ApplySampleGenerationResult(
+	quint64 generation,
+	sampling::SamplingMethod method,
+	bool ok,
+	const QString& message,
+	const QVector<sampling::Sample>& samples) {
+	if (sample_generation_thread_.joinable()) {
+		sample_generation_thread_.join();
+	}
+
+	if (generation != sample_generation_generation_) {
+		return;
+	}
 
 	SetSamplingBusy(false);
 
-	if (!result.ok) {
+	if (!ok) {
 		sampling_error_label_->setText(
 			tr("[生成失败] %1 "
 				"当前样本没有被替换；"
 				"请检查分类图、研究区和抽样参数后重试。")
-			.arg(result.message));
+			.arg(message));
 
 		UiTheme::SetFeedbackState(
 			sampling_error_label_,
@@ -3248,7 +3323,7 @@ HandleGenerateSamples() {
 
 		AppendLog(
 			tr("[抽样][错误] %1")
-			.arg(result.message));
+			.arg(message));
 
 		statusBar()->showMessage(
 			tr("样本生成失败，原有样本保持不变"),
@@ -3261,16 +3336,16 @@ HandleGenerateSamples() {
 
 	if (!ValidateGeneratedSamples(
 		method,
-		next_samples,
+		samples,
 		&sample_validation_error)) {
-		const QString message =
+		const QString invalid_message =
 			tr("抽样接口返回的样本数据无效：\n%1")
 			.arg(sample_validation_error);
 
 		QMessageBox::critical(
 			this,
 			tr("样本数据无效"),
-			message);
+			invalid_message);
 		sampling_error_label_->setText(
 			tr("[生成失败] %1")
 			.arg(sample_validation_error));
@@ -3289,27 +3364,22 @@ HandleGenerateSamples() {
 		return;
 	}
 
-	// 明确记录本次实际成功生成样本的方法。
 	task_state_.sampling_design.method =
 		method;
 
-	// 从这里开始才提交新状态。
 	task_state_.sample_path.clear();
 
 	const QString classification_crs_wkt =
 		raster_reader_->info()
 		.crs_info.normalized_wkt;
 
-	// 新生成样本直接位于当前分类图坐标空间。
 	task_state_.sample_source_crs_wkt =
 		classification_crs_wkt;
 	task_state_.sample_coordinate_crs_wkt =
 		classification_crs_wkt;
 
-	task_state_.samples =
-		std::move(next_samples);
+	task_state_.samples = samples;
 
-	// 新样本与旧确认记录没有对应关系。
 	task_state_.review_records.clear();
 
 	ClearAccuracyReport(
@@ -3319,7 +3389,6 @@ HandleGenerateSamples() {
 	selected_sample_index_ = 0;
 	review_form_dirty_ = false;
 
-	// 该函数一次完成地图、图层节点、表格和统计刷新。
 	RefreshSampleViews();
 	sampling_error_label_->setText(
 		tr("[生成成功] 已生成 %1 个样本。")

@@ -479,6 +479,16 @@ private:
 		int available_count);
 
 	/**
+	 * @brief Applies a background sample-generation result on the GUI thread.
+	 */
+	void ApplySampleGenerationResult(
+		quint64 generation,
+		sampling::SamplingMethod method,
+		bool ok,
+		const QString& message,
+		const QVector<sampling::Sample>& samples);
+
+	/**
 	 * @brief Provides the populate field combo box interface contract.
 	 */
 	void PopulateFieldComboBox(
@@ -1024,4 +1034,6 @@ private:
 	quint64 stratum_refresh_generation_ = 0;
 	std::thread cluster_refresh_thread_;
 	quint64 cluster_refresh_generation_ = 0;
+	std::thread sample_generation_thread_;
+	quint64 sample_generation_generation_ = 0;
 };

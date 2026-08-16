@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <vector>
+#include <cstdint>
 
 #include <ogrsf_frmts.h>
 
@@ -14,6 +15,8 @@
 #include "map_display_types.h"
 
 namespace sampling {
+
+struct RasterInfo;
 
 struct VectorExtent {
     double min_x = 0.0;
@@ -28,6 +31,29 @@ struct RoiInfo {
     int feature_count = 0;
     QString projection_wkt;
     VectorExtent extent;
+};
+
+/**
+ * @brief Byte mask aligned to a raster grid for O(1) point containment tests.
+ */
+struct PixelMask {
+    int column_offset = 0;
+    int row_offset = 0;
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> data;
+
+    bool IsInside(int column, int row) const {
+        const int local_column = column - column_offset;
+        const int local_row = row - row_offset;
+        if (local_column < 0 || local_column >= width
+            || local_row < 0 || local_row >= height) {
+            return false;
+        }
+        return data[static_cast<std::size_t>(local_row)
+                    * static_cast<std::size_t>(width)
+                    + static_cast<std::size_t>(local_column)] != 0;
+    }
 };
 
 /**
@@ -86,6 +112,12 @@ public:
      * @brief Tests a finite target-CRS point against the indexed owned geometries.
      */
     bool Contains(double x, double y) const;
+    /**
+     * @brief Rasterizes owned geometries into a byte mask aligned with a raster grid.
+     */
+    OperationResult BuildPixelMask(
+        const RasterInfo& raster_info,
+        PixelMask* mask) const;
     /**
      * @brief Tests a caller-owned geometry against the indexed owned geometries.
      */

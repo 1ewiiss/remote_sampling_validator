@@ -2,6 +2,8 @@
 #define SRC_CORE_CLUSTER_LAYER_H_
 
 #include <vector>
+#include <cstddef>
+#include <map>
 
 #include <ogrsf_frmts.h>
 
@@ -139,6 +141,7 @@ private:
     static void DestroyClusters(std::vector<Cluster>* clusters);
 
     std::vector<Cluster> clusters_;
+    std::map<QString, std::size_t> cluster_indexes_;
 };
 
 }  // namespace sampling

@@ -194,24 +194,16 @@ OperationResult SamplingFactory::Generate(
         if (!configuration_result.ok) {
             return configuration_result;
         }
-        StratifiedSampling algorithm(
-            raster_reader,
-            roi_reader,
-            active_strata,
-            configured_parameters,
-            cancellation);
-        if (expected_plan != nullptr) {
-            QVector<StratumPlanRow> current_plan;
-            const OperationResult plan_result = algorithm.BuildPlan(&current_plan);
-            if (!plan_result.ok) {
-                return plan_result;
-            }
-            if (!PlansMatch(current_plan, *expected_plan)) {
-                return OperationResult::Fail(
-                    "Stratum data changed after the sampling plan was previewed");
-            }
-        }
-        return algorithm.Generate(samples);
+          StratifiedSampling algorithm(
+              raster_reader,
+              roi_reader,
+              active_strata,
+              configured_parameters,
+              cancellation);
+          if (expected_plan != nullptr) {
+              return algorithm.GenerateWithPlan(samples, expected_plan);
+          }
+          return algorithm.Generate(samples);
     }
 
     if (method == SamplingMethod::kCluster) {

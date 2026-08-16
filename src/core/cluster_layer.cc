@@ -178,6 +178,7 @@ OperationResult ClusterLayer::Open(
     }
     DestroyClusters(&clusters_);
     clusters_ = std::move(next_clusters);
+    cluster_indexes_ = std::move(cluster_indexes);
     return OperationResult::Ok("Cluster layer opened successfully");
 }
 
@@ -199,16 +200,15 @@ bool ClusterLayer::Contains(const QString& cluster_id, double x, double y) const
         return false;
     }
     OGRPoint point(x, y);
-    for (const Cluster& cluster : clusters_) {
-        if (cluster.id != cluster_id) {
-            continue;
-        }
-        for (const OGRGeometry* geometry : cluster.geometries) {
-            if (GeometryContainsOrTouches(geometry, &point)) {
-                return true;
-            }
-        }
+    const auto iterator = cluster_indexes_.find(cluster_id);
+    if (iterator == cluster_indexes_.end()) {
         return false;
+    }
+    const Cluster& cluster = clusters_[iterator->second];
+    for (const OGRGeometry* geometry : cluster.geometries) {
+        if (GeometryContainsOrTouches(geometry, &point)) {
+            return true;
+        }
     }
     return false;
 }
@@ -219,16 +219,15 @@ bool ClusterLayer::Intersects(
     if (roi_reader == nullptr || !roi_reader->IsOpen()) {
         return false;
     }
-    for (const Cluster& cluster : clusters_) {
-        if (cluster.id != cluster_id) {
-            continue;
-        }
-        for (const OGRGeometry* geometry : cluster.geometries) {
-            if (roi_reader->Intersects(geometry)) {
-                return true;
-            }
-        }
+    const auto iterator = cluster_indexes_.find(cluster_id);
+    if (iterator == cluster_indexes_.end()) {
         return false;
+    }
+    const Cluster& cluster = clusters_[iterator->second];
+    for (const OGRGeometry* geometry : cluster.geometries) {
+        if (roi_reader->Intersects(geometry)) {
+            return true;
+        }
     }
     return false;
 }
@@ -239,13 +238,12 @@ OperationResult ClusterLayer::GetExtent(
     if (extent == nullptr) {
         return OperationResult::Fail("Cluster extent output is null");
     }
-    for (const Cluster& cluster : clusters_) {
-        if (cluster.id == cluster_id) {
-            *extent = cluster.extent;
-            return OperationResult::Ok();
-        }
+    const auto iterator = cluster_indexes_.find(cluster_id);
+    if (iterator == cluster_indexes_.end()) {
+        return OperationResult::Fail("Cluster ID does not exist: " + cluster_id);
     }
-    return OperationResult::Fail("Cluster ID does not exist: " + cluster_id);
+    *extent = clusters_[iterator->second].extent;
+    return OperationResult::Ok();
 }
 
 bool ClusterLayer::IsOpen() const {
@@ -254,6 +252,7 @@ bool ClusterLayer::IsOpen() const {
 
 void ClusterLayer::Close() {
     DestroyClusters(&clusters_);
+    cluster_indexes_.clear();
 }
 
 void ClusterLayer::DestroyClusters(std::vector<Cluster>* clusters) {

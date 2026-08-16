@@ -50,11 +50,32 @@ OperationResult CountCandidates(
     CandidateCounts* counts,
     long long* total_count,
     const std::function<bool()>& cancellation) {
+    if (counts == nullptr || total_count == nullptr) {
+        return OperationResult::Fail("Candidate count output is null");
+    }
+
+    PixelMask roi_mask;
+    OperationResult mask_result = roi_reader.BuildPixelMask(
+        raster_reader.info(), &roi_mask);
+    if (!mask_result.ok) {
+        return mask_result;
+    }
+
+    const RasterInfo& info = raster_reader.info();
+    const int column_min = roi_mask.column_offset;
+    const int column_max = roi_mask.column_offset + roi_mask.width - 1;
+    const int row_min = roi_mask.row_offset;
+    const int row_max = roi_mask.row_offset + roi_mask.height - 1;
+    const double origin_x = info.geo_transform[0];
+    const double origin_y = info.geo_transform[3];
+    const double pixel_width = info.geo_transform[1];
+    const double pixel_height = info.geo_transform[5];
+
     CandidateCounts next_counts;
     long long next_total_count = 0;
     std::vector<int> row_labels;
     std::vector<std::uint8_t> row_no_data;
-    for (int row = 0; row < raster_reader.info().height; ++row) {
+    for (int row = row_min; row <= row_max; ++row) {
         if (cancellation && cancellation()) {
             return OperationResult::Fail("Sampling cancelled");
         }
@@ -63,18 +84,13 @@ OperationResult CountCandidates(
         if (!result.ok) {
             return result;
         }
-        for (int column = 0; column < raster_reader.info().width; ++column) {
-            double x = 0.0;
-            double y = 0.0;
-            result = raster_reader.PixelToGeo(
-                static_cast<double>(column) + 0.5,
-                static_cast<double>(row) + 0.5,
-                &x,
-                &y);
-            if (!result.ok) {
-                return result;
-            }
-            if (!roi_reader.Contains(x, y)) {
+        const double y = origin_y
+                         + (static_cast<double>(row) + 0.5) * pixel_height;
+        double x = origin_x
+                   + (static_cast<double>(column_min) + 0.5) * pixel_width;
+        for (int column = column_min; column <= column_max;
+             ++column, x += pixel_width) {
+            if (!roi_mask.IsInside(column, row)) {
                 continue;
             }
 
@@ -245,6 +261,61 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
     if (samples == nullptr) {
         return OperationResult::Fail("Sample output is null");
     }
+    OperationResult result = ValidateConfiguration();
+    if (!result.ok) {
+        return result;
+    }
+
+    CandidateCounts counts;
+    long long total_count = 0;
+    result = CountCandidates(
+        *raster_reader_, *roi_reader_, strata_layer_, parameters_.mode,
+        &counts, &total_count, cancellation_);
+    if (!result.ok) {
+        return result;
+    }
+    if (counts.empty()) {
+        return OperationResult::Fail("No valid stratified sampling candidates were found");
+    }
+    if (total_count < parameters_.sample_count) {
+        return OperationResult::Fail("Requested sample count exceeds valid stratified candidates");
+    }
+
+    const Allocations allocations = parameters_.allocation == StratumAllocation::kProportional
+                                        ? ProportionalAllocations(
+                                              counts, total_count, parameters_.sample_count)
+                                        : EqualAllocations(counts, parameters_.sample_count);
+    return GenerateWithAllocations(allocations, samples);
+}
+
+OperationResult StratifiedSampling::GenerateWithPlan(
+    QVector<Sample>* samples,
+    const QVector<StratumPlanRow>* expected_plan) const {
+    if (samples == nullptr || expected_plan == nullptr) {
+        return OperationResult::Fail("Stratified plan output is null");
+    }
+    OperationResult result = ValidateConfiguration();
+    if (!result.ok) {
+        return result;
+    }
+
+    std::map<QString, int> allocations;
+    int planned_total = 0;
+    for (const StratumPlanRow& row : *expected_plan) {
+        if (row.stratum_id.isEmpty() || row.planned_sample_count < 0) {
+            return OperationResult::Fail("Stratified plan contains an invalid row");
+        }
+        allocations[row.stratum_id] = row.planned_sample_count;
+        planned_total += row.planned_sample_count;
+    }
+    if (planned_total != parameters_.sample_count) {
+        return OperationResult::Fail(
+            "Stratified plan total does not match the requested sample count");
+    }
+    return GenerateWithAllocations(allocations, samples);
+}
+
+OperationResult StratifiedSampling::ValidateConfiguration() const {
     const OperationResult reader_result = ValidateReaders();
     if (!reader_result.ok) {
         return reader_result;
@@ -264,26 +335,12 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
         && (strata_layer_ == nullptr || !strata_layer_->IsOpen())) {
         return OperationResult::Fail("External strata layer is not open");
     }
+    return OperationResult::Ok();
+}
 
-    CandidateCounts counts;
-    long long total_count = 0;
-    OperationResult result = CountCandidates(
-        *raster_reader_, *roi_reader_, strata_layer_, parameters_.mode,
-        &counts, &total_count, cancellation_);
-    if (!result.ok) {
-        return result;
-    }
-    if (counts.empty()) {
-        return OperationResult::Fail("No valid stratified sampling candidates were found");
-    }
-    if (total_count < parameters_.sample_count) {
-        return OperationResult::Fail("Requested sample count exceeds valid stratified candidates");
-    }
-
-    const Allocations allocations = parameters_.allocation == StratumAllocation::kProportional
-                                        ? ProportionalAllocations(
-                                              counts, total_count, parameters_.sample_count)
-                                        : EqualAllocations(counts, parameters_.sample_count);
+OperationResult StratifiedSampling::GenerateWithAllocations(
+    const std::map<QString, int>& allocations,
+    QVector<Sample>* samples) const {
     std::map<QString, Reservoir> reservoirs;
     for (const auto& allocation : allocations) {
         Reservoir reservoir;
@@ -293,9 +350,27 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
     }
 
     std::mt19937_64 random_engine(parameters_.random_seed);
+
+    PixelMask roi_mask;
+    OperationResult result = roi_reader_->BuildPixelMask(
+        raster_reader_->info(), &roi_mask);
+    if (!result.ok) {
+        return result;
+    }
+
+    const RasterInfo& info = raster_reader_->info();
+    const int column_min = roi_mask.column_offset;
+    const int column_max = roi_mask.column_offset + roi_mask.width - 1;
+    const int row_min = roi_mask.row_offset;
+    const int row_max = roi_mask.row_offset + roi_mask.height - 1;
+    const double origin_x = info.geo_transform[0];
+    const double origin_y = info.geo_transform[3];
+    const double pixel_width = info.geo_transform[1];
+    const double pixel_height = info.geo_transform[5];
+
     std::vector<int> row_labels;
     std::vector<std::uint8_t> row_no_data;
-    for (int row = 0; row < raster_reader_->info().height; ++row) {
+    for (int row = row_min; row <= row_max; ++row) {
         if (IsCancellationRequested()) {
             return OperationResult::Fail("Sampling cancelled");
         }
@@ -303,18 +378,13 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
         if (!result.ok) {
             return result;
         }
-        for (int column = 0; column < raster_reader_->info().width; ++column) {
-            double x = 0.0;
-            double y = 0.0;
-            result = raster_reader_->PixelToGeo(
-                static_cast<double>(column) + 0.5,
-                static_cast<double>(row) + 0.5,
-                &x,
-                &y);
-            if (!result.ok) {
-                return result;
-            }
-            if (!roi_reader_->Contains(x, y)) {
+        const double y = origin_y
+                         + (static_cast<double>(row) + 0.5) * pixel_height;
+        double x = origin_x
+                   + (static_cast<double>(column_min) + 0.5) * pixel_width;
+        for (int column = column_min; column <= column_max;
+             ++column, x += pixel_width) {
+            if (!roi_mask.IsInside(column, row)) {
                 continue;
             }
 

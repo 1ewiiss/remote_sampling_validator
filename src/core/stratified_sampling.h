@@ -2,6 +2,7 @@
 #define SRC_CORE_STRATIFIED_SAMPLING_H_
 
 #include <cstdint>
+#include <map>
 
 #include "sampling_engine.h"
 
@@ -62,6 +63,17 @@ public:
      */
     OperationResult Generate(QVector<Sample>* samples) const override;
     /**
+     * @brief Generates samples using an already approved stratum allocation plan.
+     * @param samples Receives exactly sample_count samples only on success.
+     * @param expected_plan Plan produced by BuildPlan(); its per-stratum target
+     *        counts are reused without rescanning the whole raster.
+     * @return Success after reservoir sampling every planned allocation.
+     * @thread_safety Runs synchronously on the dependency-owning worker thread.
+     */
+    OperationResult GenerateWithPlan(
+        QVector<Sample>* samples,
+        const QVector<StratumPlanRow>* expected_plan) const;
+    /**
      * @brief Computes per-stratum candidate counts and deterministic allocations.
      * @param plan Receives the complete plan only on success; prior contents remain
      *        unchanged on validation, cancellation, or scan failure.
@@ -71,6 +83,11 @@ public:
     OperationResult BuildPlan(QVector<StratumPlanRow>* plan) const;
 
 private:
+    OperationResult ValidateConfiguration() const;
+    OperationResult GenerateWithAllocations(
+        const std::map<QString, int>& allocations,
+        QVector<Sample>* samples) const;
+
     const StrataLayer* strata_layer_ = nullptr;
     StratifiedSamplingParameters parameters_;
 };
