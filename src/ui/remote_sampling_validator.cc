@@ -111,6 +111,13 @@ RemoteSamplingValidator::~RemoteSamplingValidator() {
 		batch_job_runner_->WaitForDone(-1);
 	}
 
+	if (stratum_refresh_thread_.joinable()) {
+		stratum_refresh_thread_.join();
+	}
+	if (cluster_refresh_thread_.joinable()) {
+		cluster_refresh_thread_.join();
+	}
+
 	delete ui_;
 }
 

@@ -1,6 +1,7 @@
 #ifndef SRC_CORE_STRATA_LAYER_H_
 #define SRC_CORE_STRATA_LAYER_H_
 
+#include <memory>
 #include <vector>
 
 #include <ogrsf_frmts.h>
@@ -20,7 +21,7 @@ namespace sampling {
 class StrataLayer {
 public:
     /** @brief Creates an empty, closed layer. */
-    StrataLayer() = default;
+    StrataLayer();
 
     /**
      * @brief Destroys all owned OGR geometry clones.
@@ -60,6 +61,10 @@ public:
      *                layer concurrently.
      */
     QString FindStratumId(double x, double y) const;
+    /** @brief Resets the exact polygon-test counter used for diagnostics. */
+    void ResetExactGeometryChecks() const;
+    /** @brief Returns exact polygon tests performed since the last reset. */
+    qint64 ExactGeometryChecks() const;
 
     /**
      * @brief Reports whether at least one stratum feature is loaded.
@@ -75,6 +80,8 @@ public:
     void Close();
 
 private:
+    struct SpatialIndex;
+
     struct Stratum {
         QString id;
         OGRGeometry* geometry = nullptr;
@@ -89,6 +96,8 @@ private:
     static void DestroyStrata(std::vector<Stratum>* strata);
 
     std::vector<Stratum> strata_;
+    std::unique_ptr<SpatialIndex> spatial_index_;
+    mutable qint64 exact_geometry_checks_ = 0;
 };
 
 }  // namespace sampling

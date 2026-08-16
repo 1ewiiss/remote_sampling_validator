@@ -52,14 +52,21 @@ OperationResult CountCandidates(
     const std::function<bool()>& cancellation) {
     CandidateCounts next_counts;
     long long next_total_count = 0;
+    std::vector<int> row_labels;
+    std::vector<std::uint8_t> row_no_data;
     for (int row = 0; row < raster_reader.info().height; ++row) {
         if (cancellation && cancellation()) {
             return OperationResult::Fail("Sampling cancelled");
         }
+        OperationResult result = raster_reader.ReadRow(
+            row, &row_labels, &row_no_data);
+        if (!result.ok) {
+            return result;
+        }
         for (int column = 0; column < raster_reader.info().width; ++column) {
             double x = 0.0;
             double y = 0.0;
-            OperationResult result = raster_reader.PixelToGeo(
+            result = raster_reader.PixelToGeo(
                 static_cast<double>(column) + 0.5,
                 static_cast<double>(row) + 0.5,
                 &x,
@@ -71,16 +78,11 @@ OperationResult CountCandidates(
                 continue;
             }
 
-            int classified_label = -1;
-            bool is_no_data = false;
-            result = raster_reader.GetPixelValue(
-                column, row, &classified_label, &is_no_data);
-            if (!result.ok) {
-                return result;
-            }
-            if (is_no_data) {
+            if (row_no_data[static_cast<std::size_t>(column)] != 0) {
                 continue;
             }
+            const int classified_label =
+                row_labels[static_cast<std::size_t>(column)];
             const QString stratum_id = ResolveStratumId(
                 mode, classified_label, strata_layer, x, y);
             if (stratum_id.isEmpty()) {
@@ -291,9 +293,15 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
     }
 
     std::mt19937_64 random_engine(parameters_.random_seed);
+    std::vector<int> row_labels;
+    std::vector<std::uint8_t> row_no_data;
     for (int row = 0; row < raster_reader_->info().height; ++row) {
         if (IsCancellationRequested()) {
             return OperationResult::Fail("Sampling cancelled");
+        }
+        result = raster_reader_->ReadRow(row, &row_labels, &row_no_data);
+        if (!result.ok) {
+            return result;
         }
         for (int column = 0; column < raster_reader_->info().width; ++column) {
             double x = 0.0;
@@ -310,16 +318,11 @@ OperationResult StratifiedSampling::Generate(QVector<Sample>* samples) const {
                 continue;
             }
 
-            int classified_label = -1;
-            bool is_no_data = false;
-            result = raster_reader_->GetPixelValue(
-                column, row, &classified_label, &is_no_data);
-            if (!result.ok) {
-                return result;
-            }
-            if (is_no_data) {
+            if (row_no_data[static_cast<std::size_t>(column)] != 0) {
                 continue;
             }
+            const int classified_label =
+                row_labels[static_cast<std::size_t>(column)];
             const QString stratum_id = ResolveStratumId(
                 parameters_.mode, classified_label, strata_layer_, x, y);
             const auto reservoir_iterator = reservoirs.find(stratum_id);

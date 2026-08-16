@@ -5,6 +5,7 @@
 #include "src/core/map_display_types.h"
 
 #include <memory>
+#include <thread>
 
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -458,6 +459,24 @@ private:
 	 * @brief Handles the refresh cluster info UI action and updates the affected task state.
 	 */
 	void HandleRefreshClusterInfo();
+
+	/**
+	 * @brief Applies a background stratum-plan refresh result on the GUI thread.
+	 */
+	void ApplyStratumPlanRefreshResult(
+		quint64 generation,
+		bool ok,
+		const QString& message,
+		const QVector<sampling::StratumPlanRow>& plan);
+
+	/**
+	 * @brief Applies a background cluster-info refresh result on the GUI thread.
+	 */
+	void ApplyClusterInfoRefreshResult(
+		quint64 generation,
+		bool ok,
+		const QString& message,
+		int available_count);
 
 	/**
 	 * @brief Provides the populate field combo box interface contract.
@@ -1000,4 +1019,9 @@ private:
 	// 当前成功加载的底层读取对象。
 	std::unique_ptr<sampling::RasterReader> raster_reader_;
 	std::unique_ptr<sampling::VectorReader> vector_reader_;
+
+	std::thread stratum_refresh_thread_;
+	quint64 stratum_refresh_generation_ = 0;
+	std::thread cluster_refresh_thread_;
+	quint64 cluster_refresh_generation_ = 0;
 };

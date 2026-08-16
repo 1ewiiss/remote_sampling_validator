@@ -2,6 +2,8 @@
 #define SRC_CORE_RASTER_READER_H_
 
 #include <array>
+#include <cstdint>
+#include <vector>
 
 #include <gdal.h>
 #include <QString>
@@ -110,6 +112,20 @@ public:
         int* classified_label,
         bool* is_no_data) const;
     /**
+     * @brief Reads one complete first-band row and reports NoData per pixel.
+     * @param row Zero-based raster row.
+     * @param classified_labels Receives exactly raster width integer labels on success.
+     * @param is_no_data Receives one byte per label, nonzero exactly for NoData.
+     */
+    OperationResult ReadRow(
+        int row,
+        std::vector<int>* classified_labels,
+        std::vector<std::uint8_t>* is_no_data) const;
+    /** @brief Resets the diagnostic count of RasterIO calls made by value reads. */
+    void ResetReadOperationCount() const;
+    /** @brief Returns RasterIO calls made by value reads since the last reset. */
+    long long ReadOperationCount() const;
+    /**
      * @brief Reads the classified value at a finite raster-CRS coordinate.
      */
     OperationResult GetValue(double x, double y, int* classified_label) const;
@@ -129,6 +145,10 @@ public:
 
 private:
     GDALDatasetH dataset_ = nullptr;
+    GDALRasterBandH first_band_ = nullptr;
+    double first_band_no_data_value_ = 0.0;
+    bool first_band_has_no_data_ = false;
+    mutable long long read_operation_count_ = 0;
     RasterInfo info_;
     RasterDisplayData display_data_;
 };

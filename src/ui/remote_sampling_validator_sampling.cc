@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <thread>
 #include <utility>
 
 #include <QtCore/QRect>
@@ -18,6 +19,7 @@
 #include <QtCore/QEventLoop>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMargins>
+#include <QtCore/QMetaObject>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSignalBlocker>
 #include <QtGui/QPaintEvent>
@@ -2023,14 +2025,25 @@ HandleRefreshStratumPlan() {
 	}
 
 	// 新一次读取开始前，旧计划立即失效。
-	// 如果 B 失败，不能继续使用旧计划生成。
+	// 如果后台读取失败，不能继续使用旧计划生成。
 	InvalidateStratumPlan();
 	RefreshSamplingDesign();
-	QVector<sampling::StratumPlanRow>
-		next_plan;
+
+	const QString raster_file_path =
+		raster_reader_->info().file_path;
+	const QString roi_file_path =
+		vector_reader_->info().file_path;
+	const QString target_projection_wkt =
+		raster_reader_->info().projection_wkt;
+	const sampling::SamplingParameters snapshot =
+		parameters;
+
+	++stratum_refresh_generation_;
+	const quint64 generation =
+		stratum_refresh_generation_;
 
 	stratum_plan_status_label_->setText(
-		tr("[刷新中] 正在读取分层统计和计划……"));
+		tr("[刷新中] 正在后台读取分层统计和计划……"));
 
 	UiTheme::SetFeedbackState(
 		stratum_plan_status_label_,
@@ -2040,21 +2053,73 @@ HandleRefreshStratumPlan() {
 		true,
 		tr("正在刷新分层计划……"));
 
-	QCoreApplication::processEvents(
-		QEventLoop::ExcludeUserInputEvents);
+	if (stratum_refresh_thread_.joinable()) {
+		stratum_refresh_thread_.join();
+	}
 
-	const sampling::OperationResult result =
-		RequestStratumPlanFromStudentB(
-			parameters,
-			&next_plan);
+	stratum_refresh_thread_ = std::thread(
+		[this, generation, raster_file_path,
+			roi_file_path, target_projection_wkt,
+			snapshot]() {
+			sampling::RasterReader raster_reader;
+			sampling::VectorReader roi_reader;
+
+			bool ok = false;
+			QString message;
+			QVector<sampling::StratumPlanRow> plan;
+
+			sampling::OperationResult result =
+				raster_reader.Open(raster_file_path);
+			if (result.ok) {
+				result = roi_reader.OpenRoi(
+					roi_file_path,
+					target_projection_wkt);
+			}
+			if (result.ok) {
+				result = sampling::SamplingFactory::BuildStratumPlan(
+					&raster_reader,
+					&roi_reader,
+					snapshot,
+					&plan);
+			}
+
+			ok = result.ok;
+			message = result.message;
+
+			QMetaObject::invokeMethod(
+				this,
+				[this, generation, ok, message, plan]() {
+					ApplyStratumPlanRefreshResult(
+						generation,
+						ok,
+						message,
+						plan);
+				},
+				Qt::QueuedConnection);
+		});
+}
+
+void RemoteSamplingValidator::
+ApplyStratumPlanRefreshResult(
+	quint64 generation,
+	bool ok,
+	const QString& message,
+	const QVector<sampling::StratumPlanRow>& plan) {
+	if (stratum_refresh_thread_.joinable()) {
+		stratum_refresh_thread_.join();
+	}
+
+	if (generation != stratum_refresh_generation_) {
+		return;
+	}
 
 	SetSamplingBusy(false);
 
-	if (!result.ok) {
+	if (!ok) {
 		stratum_plan_status_label_->setText(
 			tr("[刷新失败] %1 "
 				"请检查分层来源、分层字段和样本数量后重试。")
-			.arg(result.message));
+			.arg(message));
 
 		UiTheme::SetFeedbackState(
 			stratum_plan_status_label_,
@@ -2062,7 +2127,7 @@ HandleRefreshStratumPlan() {
 
 		AppendLog(
 			tr("[分层统计][错误] %1")
-			.arg(result.message));
+			.arg(message));
 
 		statusBar()->showMessage(
 			tr("分层计划刷新失败"),
@@ -2071,8 +2136,7 @@ HandleRefreshStratumPlan() {
 		return;
 	}
 
-	// 不重新计算或修改 B 返回的计划。
-	stratum_plan_ = std::move(next_plan);
+	stratum_plan_ = plan;
 	stratum_plan_valid_ = true;
 
 	stratum_plan_table_widget_->clearContents();
@@ -2172,10 +2236,21 @@ HandleRefreshClusterInfo() {
 	// 新一次读取开始前，旧群数量立即失效。
 	InvalidateClusterInfo();
 
-	int next_available_count = -1;
+	const QString cluster_file_path =
+		parameters.cluster_layer_path;
+	const QString cluster_id_field =
+		parameters.cluster_id_field;
+	const QString target_projection_wkt =
+		raster_reader_->info().projection_wkt;
+	const QString roi_file_path =
+		vector_reader_->info().file_path;
+
+	++cluster_refresh_generation_;
+	const quint64 generation =
+		cluster_refresh_generation_;
 
 	available_cluster_count_label_->setText(
-		tr("[刷新中] 正在读取可用群数量……"));
+		tr("[刷新中] 正在后台读取可用群数量……"));
 
 	UiTheme::SetFeedbackState(
 		available_cluster_count_label_,
@@ -2185,22 +2260,71 @@ HandleRefreshClusterInfo() {
 		true,
 		tr("正在刷新聚类信息……"));
 
-	QCoreApplication::processEvents(
-		QEventLoop::ExcludeUserInputEvents);
+	if (cluster_refresh_thread_.joinable()) {
+		cluster_refresh_thread_.join();
+	}
 
-	const sampling::OperationResult result =
-		RequestAvailableClusterCountFromStudentB(
-			parameters.cluster_layer_path,
-			parameters.cluster_id_field,
-			&next_available_count);
+	cluster_refresh_thread_ = std::thread(
+		[this, generation, cluster_file_path,
+			cluster_id_field, target_projection_wkt,
+			roi_file_path]() {
+			sampling::VectorReader roi_reader;
+
+			bool ok = false;
+			QString message;
+			int available_count = -1;
+
+			sampling::OperationResult result =
+				roi_reader.OpenRoi(
+					roi_file_path,
+					target_projection_wkt);
+			if (result.ok) {
+				result = sampling::SamplingFactory::CountAvailableClusters(
+					cluster_file_path,
+					cluster_id_field,
+					target_projection_wkt,
+					&roi_reader,
+					&available_count);
+			}
+
+			ok = result.ok;
+			message = result.message;
+
+			QMetaObject::invokeMethod(
+				this,
+				[this, generation, ok, message,
+					available_count]() {
+					ApplyClusterInfoRefreshResult(
+						generation,
+						ok,
+						message,
+						available_count);
+				},
+				Qt::QueuedConnection);
+		});
+}
+
+void RemoteSamplingValidator::
+ApplyClusterInfoRefreshResult(
+	quint64 generation,
+	bool ok,
+	const QString& message,
+	int available_count) {
+	if (cluster_refresh_thread_.joinable()) {
+		cluster_refresh_thread_.join();
+	}
+
+	if (generation != cluster_refresh_generation_) {
+		return;
+	}
 
 	SetSamplingBusy(false);
 
-	if (!result.ok) {
+	if (!ok) {
 		available_cluster_count_label_->setText(
 			tr("[刷新失败] %1 "
 				"请检查群单元图层和群编号字段后重试。")
-			.arg(result.message));
+			.arg(message));
 
 		UiTheme::SetFeedbackState(
 			available_cluster_count_label_,
@@ -2208,7 +2332,7 @@ HandleRefreshClusterInfo() {
 
 		AppendLog(
 			tr("[整群统计][错误] %1")
-			.arg(result.message));
+			.arg(message));
 
 		statusBar()->showMessage(
 			tr("可用群数量读取失败"),
@@ -2217,13 +2341,13 @@ HandleRefreshClusterInfo() {
 		return;
 	}
 
-	if (next_available_count < 0) {
-		const QString message =
+	if (available_count < 0) {
+		const QString invalid_count_message =
 			tr("聚类信息接口返回了无效的可用群数量（负数）。");
 
 		available_cluster_count_label_->setText(
 			tr("[刷新失败] %1")
-			.arg(message));
+			.arg(invalid_count_message));
 
 		UiTheme::SetFeedbackState(
 			available_cluster_count_label_,
@@ -2232,13 +2356,13 @@ HandleRefreshClusterInfo() {
 		QMessageBox::critical(
 			this,
 			tr("读取可用群数量失败"),
-			message);
+			invalid_count_message);
 
 		return;
 	}
 
 	available_cluster_count_ =
-		next_available_count;
+		available_count;
 
 	cluster_info_valid_ = true;
 

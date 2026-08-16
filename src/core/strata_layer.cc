@@ -1,10 +1,12 @@
 #include "strata_layer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
 
 #include <gdal_priv.h>
+#include <cpl_quad_tree.h>
 
 #include "gdal_runtime.h"
 
@@ -52,6 +54,65 @@ bool GeometryContainsOrTouches(const OGRGeometry* geometry, const OGRPoint* poin
 }
 
 }  // namespace
+
+struct StrataLayer::SpatialIndex {
+    struct Entry {
+        std::size_t stratum_index = 0;
+        CPLRectObj bounds{};
+    };
+
+    ~SpatialIndex() {
+        if (tree != nullptr) {
+            CPLQuadTreeDestroy(tree);
+        }
+    }
+
+    static void GetBounds(const void* item, CPLRectObj* bounds) {
+        *bounds = static_cast<const Entry*>(item)->bounds;
+    }
+
+    static std::unique_ptr<SpatialIndex> Build(
+        const std::vector<Stratum>& strata) {
+        auto result = std::make_unique<SpatialIndex>();
+        CPLRectObj global_bounds{};
+        bool has_bounds = false;
+        for (std::size_t index = 0; index < strata.size(); ++index) {
+            OGREnvelope envelope;
+            strata[index].geometry->getEnvelope(&envelope);
+            auto entry = std::make_unique<Entry>();
+            entry->stratum_index = index;
+            entry->bounds = {
+                envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY};
+            if (!has_bounds) {
+                global_bounds = entry->bounds;
+                has_bounds = true;
+            } else {
+                global_bounds.minx = std::min(global_bounds.minx, entry->bounds.minx);
+                global_bounds.miny = std::min(global_bounds.miny, entry->bounds.miny);
+                global_bounds.maxx = std::max(global_bounds.maxx, entry->bounds.maxx);
+                global_bounds.maxy = std::max(global_bounds.maxy, entry->bounds.maxy);
+            }
+            result->entries.push_back(std::move(entry));
+        }
+        if (!has_bounds) {
+            return nullptr;
+        }
+        result->tree = CPLQuadTreeCreate(&global_bounds, &SpatialIndex::GetBounds);
+        if (result->tree == nullptr) {
+            return nullptr;
+        }
+        CPLQuadTreeSetBucketCapacity(result->tree, 8);
+        for (const std::unique_ptr<Entry>& entry : result->entries) {
+            CPLQuadTreeInsert(result->tree, entry.get());
+        }
+        return result;
+    }
+
+    std::vector<std::unique_ptr<Entry>> entries;
+    CPLQuadTree* tree = nullptr;
+};
+
+StrataLayer::StrataLayer() = default;
 
 StrataLayer::~StrataLayer() {
     Close();
@@ -167,18 +228,48 @@ OperationResult StrataLayer::Open(
         return OperationResult::Fail("Strata layer contains no polygon features");
     }
 
+    std::unique_ptr<SpatialIndex> next_spatial_index =
+        SpatialIndex::Build(next_strata);
+    if (next_spatial_index == nullptr) {
+        DestroyStrata(&next_strata);
+        return OperationResult::Fail("Cannot create strata spatial index");
+    }
+
+    spatial_index_.reset();
     DestroyStrata(&strata_);
     strata_ = std::move(next_strata);
+    spatial_index_ = std::move(next_spatial_index);
+    exact_geometry_checks_ = 0;
     return OperationResult::Ok("Strata layer opened successfully");
 }
 
 QString StrataLayer::FindStratumId(double x, double y) const {
-    if (!std::isfinite(x) || !std::isfinite(y)) {
+    if (spatial_index_ == nullptr || spatial_index_->tree == nullptr
+        || !std::isfinite(x) || !std::isfinite(y)) {
         return QString();
     }
 
     OGRPoint point(x, y);
-    for (const Stratum& stratum : strata_) {
+    const CPLRectObj query{x, y, x, y};
+    int candidate_count = 0;
+    void** candidates =
+        CPLQuadTreeSearch(spatial_index_->tree, &query, &candidate_count);
+    std::vector<const SpatialIndex::Entry*> ordered_candidates;
+    ordered_candidates.reserve(static_cast<std::size_t>(candidate_count));
+    for (int index = 0; index < candidate_count; ++index) {
+        ordered_candidates.push_back(
+            static_cast<const SpatialIndex::Entry*>(candidates[index]));
+    }
+    CPLFree(candidates);
+    // Quadtree search order is unspecified; source order defines overlap precedence.
+    std::sort(
+        ordered_candidates.begin(), ordered_candidates.end(),
+        [](const SpatialIndex::Entry* left, const SpatialIndex::Entry* right) {
+            return left->stratum_index < right->stratum_index;
+        });
+    for (const SpatialIndex::Entry* entry : ordered_candidates) {
+        const Stratum& stratum = strata_[entry->stratum_index];
+        ++exact_geometry_checks_;
         if (GeometryContainsOrTouches(stratum.geometry, &point)) {
             return stratum.id;
         }
@@ -186,12 +277,22 @@ QString StrataLayer::FindStratumId(double x, double y) const {
     return QString();
 }
 
+void StrataLayer::ResetExactGeometryChecks() const {
+    exact_geometry_checks_ = 0;
+}
+
+qint64 StrataLayer::ExactGeometryChecks() const {
+    return exact_geometry_checks_;
+}
+
 bool StrataLayer::IsOpen() const {
     return !strata_.empty();
 }
 
 void StrataLayer::Close() {
+    spatial_index_.reset();
     DestroyStrata(&strata_);
+    exact_geometry_checks_ = 0;
 }
 
 void StrataLayer::DestroyStrata(std::vector<Stratum>* strata) {

@@ -66,7 +66,7 @@ public:
      * @param plan Receives the complete plan only on success; prior contents remain
      *        unchanged on validation, cancellation, or scan failure.
      * @return Success when every requested sample can be allocated.
-     * @thread_safety Scans GDAL-backed readers synchronously on their owning thread.
+     * @thread_safety Scans GDAL-backed readers row by row on their owning thread.
      */
     OperationResult BuildPlan(QVector<StratumPlanRow>* plan) const;
 
