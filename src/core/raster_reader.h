@@ -7,6 +7,7 @@
 
 #include <gdal.h>
 #include <QString>
+#include <QStringList>
 
 #include "core_types.h"
 #include "map_display_types.h"
@@ -33,6 +34,7 @@ struct RasterInfo {
     std::array<double, 6> geo_transform = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     bool has_geo_transform = false;
     RasterExtent extent;
+    QStringList warnings;
 };
 
 // Controls optional work performed while opening a raster. Interactive

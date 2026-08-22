@@ -6,6 +6,7 @@
 
 #include <functional>
 
+#include <QtCore/QHash>
 #include <QtCore/QRectF>
 #include <QtCore/QString>
 #include <QtWidgets/QGraphicsView>
@@ -50,6 +51,19 @@ public:
     bool SetRasterLayer(
         const sampling::RasterDisplayData& data,
         QString* error_message = nullptr);
+
+    bool SetRasterLayer(
+        const QString& layer_id,
+        const sampling::RasterDisplayData& data,
+        QString* error_message = nullptr);
+
+    bool RemoveRasterLayer(const QString& layer_id);
+
+    void SetRasterLayerVisible(
+        const QString& layer_id,
+        bool visible);
+
+    bool HasRasterLayer(const QString& layer_id) const;
 
     // 成功时替换原研究区；失败时保留原研究区。
     /**
@@ -222,6 +236,12 @@ private:
     QRectF ExtentForLayer(
         MapLayerType layer_type) const;
 
+    QRectF CombinedRasterExtent(
+        bool only_visible) const;
+
+    QGraphicsPixmapItem* EnsureRasterItem(
+        const QString& layer_id);
+
     /**
      * @brief Applies zoom after validating all required invariants.
      */
@@ -250,15 +270,17 @@ private:
     QGraphicsScene* scene_ = nullptr;
 
     // 三个顶层图层只创建一次。
-    QGraphicsPixmapItem* raster_item_ = nullptr;
     QGraphicsPathItem* study_area_item_ = nullptr;
     QGraphicsItemGroup* sample_points_item_ = nullptr;
 
-    QRectF raster_extent_;
+    QHash<QString, QGraphicsPixmapItem*> raster_items_;
+    QHash<QString, QRectF> raster_extents_;
+    QHash<QString, bool> raster_visibility_;
+    qreal next_overlay_z_value_ = 1.0;
+
     QRectF study_area_extent_;
     QRectF sample_points_extent_;
 
-    bool raster_visible_ = true;
     bool study_area_visible_ = true;
     bool sample_points_visible_ = true;
 

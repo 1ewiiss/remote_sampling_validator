@@ -29,6 +29,35 @@ using remote_sampling_validator_internal::ValidateImportedSamples;
 
 namespace {
 
+	bool IsUnsupportedRasterCodec(
+		const QString& file_path,
+		QString* message) {
+		if (message == nullptr) {
+			return false;
+		}
+
+		const QString suffix =
+			QFileInfo(file_path).suffix().toLower();
+
+		if (suffix == QStringLiteral("ecw") ||
+			suffix == QStringLiteral("sid")) {
+			*message = QStringLiteral(
+				"当前 GDAL 环境未包含 ECW/MrSID 专有 SDK，"
+				"暂不支持该格式，请转换为 GeoTIFF 后重试。");
+			return true;
+		}
+
+		if (suffix == QStringLiteral("hdf") ||
+			suffix == QStringLiteral("h4")) {
+			*message = QStringLiteral(
+				"当前 GDAL 环境未包含 HDF4 驱动，"
+				"暂不支持该格式，请转换为 GeoTIFF 或 HDF5 后重试。");
+			return true;
+		}
+
+		return false;
+	}
+
 	QTreeWidgetItem* AddMetadataRow(
 		QTreeWidget* tree_widget,
 		const QString& property,
@@ -685,11 +714,23 @@ HandleAddClassificationMap() {
 			this,
 			tr("选择分类图"),
 			initial_directory,
-			tr("GeoTIFF 文件 (*.tif *.tiff);;"
-				"其他 GDAL 支持的栅格文件 (*.*)"));
+			tr("栅格数据 (*.tif *.tiff *.jp2 *.h5 *.hdf5 "
+				"*.img *.dat *.ntf *.nitf *.bmp *.gif *.png "
+				"*.jpg *.jpeg);;"
+				"所有文件 (*.*)"));
 
 	// 用户取消时不改变现有状态。
 	if (file_path.isEmpty()) {
+		return;
+	}
+
+	QString unsupported_message;
+	if (IsUnsupportedRasterCodec(
+		file_path, &unsupported_message)) {
+		QMessageBox::information(
+			this,
+			tr("暂不支持该格式"),
+			unsupported_message);
 		return;
 	}
 
@@ -1810,8 +1851,10 @@ HandleConvertRasterFile() {
 			this,
 			tr("选择需要转换的栅格文件"),
 			QString(),
-			tr("栅格文件 (*.tif *.tiff);;"
-				"所有 GDAL 栅格文件 (*.*)"));
+			tr("栅格数据 (*.tif *.tiff *.jp2 *.h5 *.hdf5 "
+				"*.img *.dat *.ntf *.nitf *.bmp *.gif *.png "
+				"*.jpg *.jpeg);;"
+				"所有文件 (*.*)"));
 
 	if (source_path.isEmpty()) {
 		return;
@@ -2163,6 +2206,103 @@ void RemoteSamplingValidator::HandleLayerItemChanged(
 		return;
 	}
 
+	if (layer_type ==
+		QStringLiteral("overlay_classification")) {
+		const QString layer_id =
+			item->data(
+				0,
+				Qt::UserRole + 1).toString();
+
+		map_canvas_->SetRasterLayerVisible(
+			layer_id,
+			visible);
+
+		for (OverlayClassificationLayer& layer :
+			overlay_classification_layers_) {
+			if (layer.layer_id == layer_id) {
+				layer.visible = visible;
+				break;
+			}
+		}
+
+		AppendLog(
+			visible
+			? tr("[图层] 分类图叠加图层已显示。")
+			: tr("[图层] 分类图叠加图层已隐藏。"));
+		return;
+	}
+
+}
+
+void RemoteSamplingValidator::MountOverlayClassificationLayer(
+	const QString& file_path,
+	const sampling::RasterDisplayData& data) {
+	if (layer_tree_widget_ == nullptr ||
+		map_canvas_ == nullptr) {
+		return;
+	}
+
+	const QString layer_id =
+		QDir::cleanPath(
+			QFileInfo(file_path).absoluteFilePath());
+
+	for (OverlayClassificationLayer& layer :
+		overlay_classification_layers_) {
+		if (layer.layer_id == layer_id) {
+			layer.display_data = data;
+			map_canvas_->SetRasterLayer(layer_id, data);
+			return;
+		}
+	}
+
+	QString error_message;
+	if (!map_canvas_->SetRasterLayer(
+		layer_id,
+		data,
+		&error_message)) {
+		AppendLog(
+			tr("[图层][错误] 无法挂载分类图：%1")
+			.arg(error_message));
+		return;
+	}
+
+	OverlayClassificationLayer layer;
+	layer.layer_id = layer_id;
+	layer.name = QFileInfo(file_path).fileName();
+	layer.display_data = data;
+
+	{
+		QSignalBlocker blocker(layer_tree_widget_);
+		layer.tree_item = new QTreeWidgetItem();
+		layer.tree_item->setFlags(
+			layer.tree_item->flags() |
+			Qt::ItemIsUserCheckable |
+			Qt::ItemIsSelectable |
+			Qt::ItemIsEnabled);
+		layer.tree_item->setCheckState(0, Qt::Checked);
+		layer.tree_item->setText(
+			0,
+			tr("分类图：%1").arg(layer.name));
+		layer.tree_item->setText(1, tr("叠加显示"));
+		layer.tree_item->setData(
+			0,
+			Qt::UserRole,
+			QStringLiteral("overlay_classification"));
+		layer.tree_item->setData(
+			0,
+			Qt::UserRole + 1,
+			layer_id);
+
+		layer_tree_widget_->addTopLevelItem(
+			layer.tree_item);
+	}
+
+	overlay_classification_layers_.push_back(
+		std::move(layer));
+
+	AppendLog(
+		tr("[图层] 已挂载分类图：%1")
+		.arg(QFileInfo(file_path).fileName()));
 }
 
 void RemoteSamplingValidator::HandleCurrentLayerChanged(

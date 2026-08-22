@@ -487,6 +487,41 @@ namespace sampling {
 		}
 
 		GDALDataset* dataset = static_cast<GDALDataset*>(dataset_);
+		if (dataset->GetRasterCount() <= 0) {
+			char** subdatasets = dataset->GetMetadata("SUBDATASETS");
+			if (subdatasets != nullptr) {
+				QString first_subdataset;
+				for (int index = 0; subdatasets[index] != nullptr; ++index) {
+					const QString entry =
+						QString::fromUtf8(subdatasets[index]);
+					const int equals = entry.indexOf('=');
+					const QString key =
+						equals >= 0 ? entry.left(equals) : entry;
+					if (key.endsWith(QLatin1String("_NAME"))) {
+						first_subdataset =
+							equals >= 0 ? entry.mid(equals + 1) : QString();
+						break;
+					}
+				}
+				CSLDestroy(subdatasets);
+				if (!first_subdataset.isEmpty()) {
+					Close();
+					dataset_ = GDALOpenEx(
+						first_subdataset.toUtf8().constData(),
+						GDAL_OF_RASTER | GDAL_OF_READONLY,
+						nullptr,
+						nullptr,
+						nullptr);
+					if (dataset_ == nullptr) {
+						return OperationResult::Fail(
+							"Cannot open raster subdataset: " +
+							first_subdataset);
+					}
+					dataset = static_cast<GDALDataset*>(dataset_);
+				}
+			}
+		}
+
 		RasterInfo next_info;
 		next_info.file_path = file_path;
 		next_info.width = dataset->GetRasterXSize();
@@ -528,21 +563,25 @@ namespace sampling {
                 projection_definition);
 
         if (!next_info.crs_info.has_crs) {
-            Close();
-            return OperationResult::Fail(
-                "Raster has no CRS: " + file_path);
-        }
-
-        if (!next_info.crs_info.is_parseable ||
-            next_info.crs_info.normalized_wkt
-            .isEmpty()) {
+            next_info.crs_info =
+                CrsService::ParseDefinition(
+                    QStringLiteral("EPSG:4326"));
+            next_info.projection_wkt =
+                next_info.crs_info.normalized_wkt;
+            next_info.warnings.push_back(
+                QStringLiteral(
+                    "Raster has no CRS; assumed EPSG:4326 "
+                    "pixel coordinates"));
+        } else if (!next_info.crs_info.is_parseable ||
+                   next_info.crs_info.normalized_wkt
+                       .isEmpty()) {
             Close();
             return OperationResult::Fail(
                 "Raster CRS is invalid: " + file_path);
+        } else {
+            next_info.projection_wkt =
+                next_info.crs_info.normalized_wkt;
         }
-
-        next_info.projection_wkt =
-            next_info.crs_info.normalized_wkt;
 
         double raw_geo_transform[6] = {
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0

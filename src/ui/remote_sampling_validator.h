@@ -293,6 +293,11 @@ private:
 	 * @brief Restores layer visibility from validated persisted state.
 	 */
 	void RestoreLayerVisibility();
+	void MountOverlayClassificationLayer(
+		const QString& file_path,
+		const sampling::RasterDisplayData& data);
+	void MountBatchRasterOutput(
+		const QString& file_path);
 	/**
 	 * @brief Provides the mark dirty interface contract.
 	 */
@@ -1015,6 +1020,16 @@ private:
 	QTreeWidgetItem* classification_layer_item_ = nullptr;
 	QTreeWidgetItem* study_area_layer_item_ = nullptr;
 	QTreeWidgetItem* sample_points_layer_item_ = nullptr;
+
+	struct OverlayClassificationLayer {
+		QString layer_id;
+		QString name;
+		sampling::RasterDisplayData display_data;
+		bool visible = true;
+		QTreeWidgetItem* tree_item = nullptr;
+	};
+	QVector<OverlayClassificationLayer>
+		overlay_classification_layers_;
 	QPlainTextEdit* log_text_edit_ = nullptr;
 
 	// 当前任务的唯一持久化状态。

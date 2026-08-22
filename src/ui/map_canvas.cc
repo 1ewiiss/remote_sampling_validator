@@ -163,14 +163,6 @@ MapCanvas::MapCanvas(QWidget* parent)
         QGraphicsView::BoundingRectViewportUpdate);
 
     // 三个图层只在构造函数中创建一次。
-    raster_item_ = scene_->addPixmap(QPixmap());
-    raster_item_->setZValue(kRasterZValue);
-    raster_item_->setTransformationMode(
-        Qt::FastTransformation);
-    raster_item_->setAcceptedMouseButtons(
-        Qt::NoButton);
-    raster_item_->setVisible(false);
-
     study_area_item_ =
         scene_->addPath(QPainterPath());
     study_area_item_->setZValue(
@@ -308,6 +300,7 @@ void MapCanvas::paintEvent(
 }
 
 bool MapCanvas::SetRasterLayer(
+    const QString& layer_id,
     const sampling::RasterDisplayData& data,
     QString* error_message) {
     if (error_message != nullptr) {
@@ -353,17 +346,99 @@ bool MapCanvas::SetRasterLayer(
             data.image_to_map_transform);
 
     // 到这里才开始修改原有效图层。
-    raster_item_->setPixmap(candidate_pixmap);
-    raster_item_->setTransform(candidate_transform);
-    raster_item_->setVisible(raster_visible_);
+    QGraphicsPixmapItem* item =
+        EnsureRasterItem(layer_id);
+    item->setPixmap(candidate_pixmap);
+    item->setTransform(candidate_transform);
+    item->setVisible(
+        raster_visibility_.value(layer_id, true));
 
-    raster_extent_ = ToSceneRect(data.extent);
+    raster_extents_[layer_id] =
+        ToSceneRect(data.extent);
 
     UpdateSceneRect();
     FitToVisibleLayers();
     scene_->update();
 
     return true;
+}
+
+bool MapCanvas::SetRasterLayer(
+    const sampling::RasterDisplayData& data,
+    QString* error_message) {
+    return SetRasterLayer(QString(), data, error_message);
+}
+
+bool MapCanvas::RemoveRasterLayer(
+    const QString& layer_id) {
+    QGraphicsPixmapItem* item =
+        raster_items_.take(layer_id);
+
+    if (item != nullptr) {
+        scene_->removeItem(item);
+        delete item;
+    }
+
+    raster_extents_.remove(layer_id);
+    raster_visibility_.remove(layer_id);
+
+    UpdateSceneRect();
+    scene_->update();
+    return true;
+}
+
+void MapCanvas::SetRasterLayerVisible(
+    const QString& layer_id,
+    bool visible) {
+    raster_visibility_.insert(layer_id, visible);
+
+    QGraphicsPixmapItem* item =
+        raster_items_.value(layer_id, nullptr);
+
+    if (item != nullptr) {
+        item->setVisible(visible);
+    }
+
+    if (fit_mode_ == FitMode::kVisibleLayers) {
+        ApplyCurrentFitMode();
+    }
+
+    scene_->update();
+}
+
+bool MapCanvas::HasRasterLayer(
+    const QString& layer_id) const {
+    const QGraphicsPixmapItem* item =
+        raster_items_.value(layer_id, nullptr);
+    const QRectF extent =
+        raster_extents_.value(layer_id, QRectF());
+
+    return item != nullptr &&
+        !item->pixmap().isNull() &&
+        extent.isValid() &&
+        !extent.isEmpty();
+}
+
+QGraphicsPixmapItem* MapCanvas::EnsureRasterItem(
+    const QString& layer_id) {
+    QGraphicsPixmapItem* item =
+        raster_items_.value(layer_id, nullptr);
+
+    if (item != nullptr) {
+        return item;
+    }
+
+    item = scene_->addPixmap(QPixmap());
+    item->setTransformationMode(
+        Qt::FastTransformation);
+    item->setAcceptedMouseButtons(Qt::NoButton);
+    item->setZValue(
+        layer_id.isEmpty()
+        ? kRasterZValue
+        : next_overlay_z_value_++);
+    raster_items_.insert(layer_id, item);
+    raster_visibility_.insert(layer_id, true);
+    return item;
 }
 
 bool MapCanvas::SetStudyAreaLayer(
@@ -488,12 +563,15 @@ bool MapCanvas::SetSamplePoints(
     if (has_valid_point) {
         qreal reference_span = 1.0;
 
-        if (raster_extent_.isValid() &&
-            !raster_extent_.isEmpty()) {
+        const QRectF combined_raster_extent =
+            CombinedRasterExtent(false);
+
+        if (combined_raster_extent.isValid() &&
+            !combined_raster_extent.isEmpty()) {
             reference_span =
                 std::max(
-                    raster_extent_.width(),
-                    raster_extent_.height());
+                    combined_raster_extent.width(),
+                    combined_raster_extent.height());
         }
         else if (study_area_extent_.isValid() &&
             !study_area_extent_.isEmpty()) {
@@ -677,14 +755,21 @@ void MapCanvas::mousePressEvent(
 void MapCanvas::ClearLayer(
     MapLayerType layer_type) {
     switch (layer_type) {
-    case MapLayerType::kClassificationMap:
-        if (raster_item_ != nullptr) {
-            raster_item_->setPixmap(QPixmap());
-            raster_item_->setTransform(QTransform());
-            raster_item_->setVisible(false);
+    case MapLayerType::kClassificationMap: {
+        const QList<QGraphicsPixmapItem*> items =
+            raster_items_.values();
+
+        for (QGraphicsPixmapItem* item : items) {
+            scene_->removeItem(item);
+            delete item;
         }
-        raster_extent_ = QRectF();
+
+        raster_items_.clear();
+        raster_extents_.clear();
+        raster_visibility_.clear();
+        next_overlay_z_value_ = 1.0;
         break;
+    }
 
     case MapLayerType::kStudyArea:
         if (study_area_item_ != nullptr) {
@@ -722,11 +807,18 @@ void MapCanvas::ClearLayer(
 }
 
 void MapCanvas::ClearAllLayers() {
-    if (raster_item_ != nullptr) {
-        raster_item_->setPixmap(QPixmap());
-        raster_item_->setTransform(QTransform());
-        raster_item_->setVisible(false);
+    const QList<QGraphicsPixmapItem*> raster_items =
+        raster_items_.values();
+
+    for (QGraphicsPixmapItem* item : raster_items) {
+        scene_->removeItem(item);
+        delete item;
     }
+
+    raster_items_.clear();
+    raster_extents_.clear();
+    raster_visibility_.clear();
+    next_overlay_z_value_ = 1.0;
 
     if (study_area_item_ != nullptr) {
         study_area_item_->setPath(QPainterPath());
@@ -746,11 +838,9 @@ void MapCanvas::ClearAllLayers() {
         sample_points_item_->setVisible(false);
     }
 
-    raster_extent_ = QRectF();
     study_area_extent_ = QRectF();
     sample_points_extent_ = QRectF();
 
-    raster_visible_ = true;
     study_area_visible_ = true;
     sample_points_visible_ = true;
 
@@ -771,7 +861,7 @@ void MapCanvas::SetLayerVisible(
     bool visible) {
     switch (layer_type) {
     case MapLayerType::kClassificationMap:
-        raster_visible_ = visible;
+        raster_visibility_.insert(QString(), visible);
         break;
 
     case MapLayerType::kStudyArea:
@@ -874,10 +964,19 @@ bool MapCanvas::HasLayer(
     MapLayerType layer_type) const {
     switch (layer_type) {
     case MapLayerType::kClassificationMap:
-        return raster_item_ != nullptr &&
-            !raster_item_->pixmap().isNull() &&
-            raster_extent_.isValid() &&
-            !raster_extent_.isEmpty();
+        for (auto iterator = raster_items_.begin();
+             iterator != raster_items_.end();
+             ++iterator) {
+            const QRectF extent =
+                raster_extents_.value(iterator.key(), QRectF());
+
+            if (!iterator.value()->pixmap().isNull() &&
+                extent.isValid() &&
+                !extent.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
 
     case MapLayerType::kStudyArea:
         return study_area_item_ != nullptr &&
@@ -982,7 +1081,7 @@ QGraphicsItem* MapCanvas::ItemForLayer(
     MapLayerType layer_type) const {
     switch (layer_type) {
     case MapLayerType::kClassificationMap:
-        return raster_item_;
+        return raster_items_.value(QString(), nullptr);
 
     case MapLayerType::kStudyArea:
         return study_area_item_;
@@ -998,7 +1097,7 @@ bool MapCanvas::LayerVisible(
     MapLayerType layer_type) const {
     switch (layer_type) {
     case MapLayerType::kClassificationMap:
-        return raster_visible_;
+        return raster_visibility_.value(QString(), true);
 
     case MapLayerType::kStudyArea:
         return study_area_visible_;
@@ -1034,7 +1133,7 @@ QRectF MapCanvas::LoadedLayersExtent() const {
 
     if (HasLayer(
         MapLayerType::kClassificationMap)) {
-        add_extent(raster_extent_);
+        add_extent(CombinedRasterExtent(false));
     }
 
     if (HasLayer(MapLayerType::kStudyArea)) {
@@ -1070,11 +1169,9 @@ QRectF MapCanvas::VisibleLayersExtent() const {
                     combined_extent.united(extent);
         };
 
-    if (LayerVisible(
-        MapLayerType::kClassificationMap) &&
-        HasLayer(
-            MapLayerType::kClassificationMap)) {
-        add_extent(raster_extent_);
+    if (HasLayer(
+        MapLayerType::kClassificationMap)) {
+        add_extent(CombinedRasterExtent(true));
     }
 
     if (LayerVisible(
@@ -1096,7 +1193,7 @@ QRectF MapCanvas::ExtentForLayer(
     MapLayerType layer_type) const {
     switch (layer_type) {
     case MapLayerType::kClassificationMap:
-        return raster_extent_;
+        return CombinedRasterExtent(false);
 
     case MapLayerType::kStudyArea:
         return study_area_extent_;
@@ -1106,6 +1203,37 @@ QRectF MapCanvas::ExtentForLayer(
     }
 
     return QRectF();
+}
+
+QRectF MapCanvas::CombinedRasterExtent(
+    bool only_visible) const {
+    QRectF combined_extent;
+    bool has_extent = false;
+
+    for (auto iterator = raster_extents_.begin();
+         iterator != raster_extents_.end();
+         ++iterator) {
+        if (only_visible &&
+            !raster_visibility_.value(iterator.key(), true)) {
+            continue;
+        }
+
+        const QRectF& extent = iterator.value();
+
+        if (!extent.isValid() || extent.isEmpty()) {
+            continue;
+        }
+
+        if (!has_extent) {
+            combined_extent = extent;
+            has_extent = true;
+            continue;
+        }
+
+        combined_extent = combined_extent.united(extent);
+    }
+
+    return combined_extent;
 }
 
 void MapCanvas::ApplyZoom(qreal factor) {
@@ -1184,7 +1312,7 @@ void MapCanvas::ApplyCurrentFitMode() {
     case FitMode::kClassificationMap:
         if (HasLayer(
             MapLayerType::kClassificationMap)) {
-            FitToRect(raster_extent_);
+            FitToRect(CombinedRasterExtent(false));
         }
         return;
 

@@ -3,9 +3,9 @@
 #include "src/ui/ui_theme.h"
 
 #include "src/core/batch_job_runner.h"
+#include "src/core/raster_reader.h"
 
 #include <QtCore/QDateTime>
-#include <QtCore/QLocale>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -246,7 +246,6 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
 
     batch_concurrency_spin_box_ = new QSpinBox(batch_configuration_widget_);
     batch_concurrency_spin_box_->setObjectName("batch_concurrency_spin_box");
-    batch_concurrency_spin_box_->setLocale(QLocale::c());
     batch_concurrency_spin_box_->setRange(1, 8);
     batch_concurrency_spin_box_->setFixedWidth(90);
 
@@ -416,6 +415,29 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
                     static_cast<int>(qMin<qint64>(result.processed_count,
                                                   std::numeric_limits<int>::max())),
                     QDateTime::currentDateTime().toString(Qt::ISODate), error);
+
+                if (result.status == sampling::BatchJobStatus::kCompleted) {
+                    const QTableWidgetItem* settings =
+                        batch_task_table_widget_->item(
+                            row, kBatchTaskTypeColumn);
+                    const auto dataset_type =
+                        static_cast<sampling::BatchDatasetType>(
+                            settings->data(kBatchDatasetTypeRole).toInt());
+                    const auto operation =
+                        static_cast<sampling::BatchOperation>(
+                            settings->data(kBatchOperationRole).toInt());
+
+                    if (dataset_type == sampling::BatchDatasetType::kRaster) {
+                        if (operation == sampling::BatchOperation::kProcess &&
+                            !result.output_path.isEmpty()) {
+                            MountBatchRasterOutput(result.output_path);
+                        } else if (
+                            operation == sampling::BatchOperation::kImport &&
+                            !result.input_path.isEmpty()) {
+                            MountBatchRasterOutput(result.input_path);
+                        }
+                    }
+                }
             }, Qt::QueuedConnection);
     connect(batch_job_runner_.get(), &sampling::BatchJobRunner::AllFinished,
             this, [this]() {
@@ -505,7 +527,7 @@ void RemoteSamplingValidator::HandleAddBatchTasks() {
         batch_operation_combo_box_->currentData().toInt());
     QString filter;
     if (type == sampling::BatchDatasetType::kRaster) {
-        filter = tr("栅格数据 (*.tif *.tiff);;所有文件 (*.*)");
+        filter = tr("栅格数据 (*.tif *.tiff *.jp2 *.h5 *.hdf5 *.img *.dat *.ntf *.nitf *.bmp *.gif *.png *.jpg *.jpeg);;所有文件 (*.*)");
     } else if (type == sampling::BatchDatasetType::kVector) {
         filter = tr("矢量数据 (*.shp *.gpkg *.geojson *.json);;所有文件 (*.*)");
     } else {
@@ -663,6 +685,23 @@ void RemoteSamplingValidator::ApplyBatchTaskResult(
         ->setText(completion_time);
     SetBatchTaskStatus(row, status, 100, error_message);
     UpdateBatchButtons();
+}
+
+void RemoteSamplingValidator::MountBatchRasterOutput(
+    const QString& file_path) {
+    sampling::RasterReader reader;
+    const sampling::OperationResult result = reader.Open(file_path);
+
+    if (!result.ok) {
+        AppendLog(
+            tr("[图层][错误] 批处理栅格结果无法显示：%1")
+            .arg(result.message));
+        return;
+    }
+
+    MountOverlayClassificationLayer(
+        file_path,
+        reader.display_data());
 }
 
 void RemoteSamplingValidator::HandleRemoveBatchTask() {

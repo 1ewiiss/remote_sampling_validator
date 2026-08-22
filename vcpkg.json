@@ -1,13 +1,19 @@
 {
   "builtin-baseline": "d87340acc46bdeda386037b38aca30136e667e47",
   "dependencies": [
-   {
-  "name": "gdal",
-  "default-features": false,
-  "features": [
-    "geos"
-  ]
-},
+    {
+      "name": "gdal",
+      "default-features": false,
+      "features": [
+        "geos",
+        "sqlite3",
+        "openjpeg",
+        "hdf5",
+        "gif",
+        "jpeg",
+        "png"
+      ]
+    },
     {
       "name": "proj",
       "default-features": false

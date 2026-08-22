@@ -371,6 +371,7 @@ OperationResult InspectRaster(const QString& path, DatasetInfo* output) {
     };
     next.has_extent = true;
     next.crs = raster.crs_info;
+    next.warnings += raster.warnings;
 
     GDALDriverH driver = GDALIdentifyDriver(
         path.toUtf8().constData(), nullptr);
@@ -628,14 +629,13 @@ OperationResult InspectDataset(
         const int vector_layer_count = dataset->GetLayerCount();
         GDALClose(dataset);
 
-        if (vector_layer_count > 0) {
-            result = InspectVector(path, &next);
-        } else if (raster_band_count > 0) {
-            result = InspectRaster(path, &next);
-        } else {
-            result = OperationResult::Fail(
-                "Dataset contains no raster bands or vector layers: " + path);
-        }
+          if (vector_layer_count > 0) {
+              result = InspectVector(path, &next);
+          } else if (raster_band_count > 0) {
+              result = InspectRaster(path, &next);
+          } else {
+              result = InspectRaster(path, &next);
+          }
     }
     if (!result.ok) {
         return result;
