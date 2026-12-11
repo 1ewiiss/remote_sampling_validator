@@ -2,16 +2,23 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
+#include <utility>
 
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
@@ -20,6 +27,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSet>
+#include <QScopedValueRollback>
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTimer>
@@ -35,6 +43,248 @@
 namespace {
 
 constexpr int kMaxSeed47Budget = 800;
+
+constexpr int kSeed47ProjectVersion = 1;
+
+struct InputFile {
+    QString path;
+    bool optional = false;
+    bool classification = false;
+};
+
+QVector<InputFile> InputFiles(const QJsonObject& inputs) {
+    QVector<InputFile> files;
+    for (const auto* key : {"product_tiff", "spectral_tiff"}) {
+        const QString path = inputs.value(key).toString();
+        if (!path.isEmpty()) {
+            const bool classification = qstrcmp(key, "product_tiff") == 0;
+            files.append({path, false, classification});
+            // GDAL can read masks and metadata from these files alongside a TIFF.
+            files.append({path + ".msk", true, classification});
+            files.append({path + ".aux.xml", true, classification});
+        }
+    }
+    const QString model = inputs.value("model_dir").toString();
+    if (!model.isEmpty()) {
+        files.append({QDir(model).filePath("manifest.json")});
+    }
+    return files;
+}
+
+QString FileSha256(const QString& path) {
+    QFile file(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly) || !hash.addData(&file)) {
+        return {};
+    }
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+QJsonObject FingerprintInputs(const QJsonObject& inputs, const QJsonObject& saved = {}) {
+    QJsonObject fingerprints;
+    for (const InputFile& file : InputFiles(inputs)) {
+        const QJsonValue previous = saved.value(file.path);
+        fingerprints.insert(file.path, previous.isString() ? previous.toString() : FileSha256(file.path));
+    }
+    return fingerprints;
+}
+
+struct InputIssues {
+    QStringList messages;
+    bool classification_available = true;
+};
+
+InputIssues CheckInputs(const QJsonObject& inputs, const QJsonObject& fingerprints,
+    QHash<QString, QString>* checked, bool check_model_files) {
+    InputIssues issues;
+    for (const InputFile& file : InputFiles(inputs)) {
+        if (!checked->contains(file.path)) {
+            checked->insert(file.path, FileSha256(file.path));
+        }
+        const QString actual = checked->value(file.path);
+        const QJsonValue expected = fingerprints.value(file.path);
+        QString message;
+        if (actual.isEmpty() && (!file.optional || QFileInfo::exists(file.path)
+            || !expected.toString().isEmpty())) {
+            message = QObject::tr("Seed 47 依赖文件缺失或无法读取：%1");
+        } else if (expected.isString() && actual != expected.toString()) {
+            message = QObject::tr("Seed 47 输入内容已变化：%1");
+        }
+        if (!message.isEmpty()) {
+            issues.messages.append(message.arg(QDir::toNativeSeparators(file.path)));
+            if (file.classification) {
+                issues.classification_available = false;
+            }
+        }
+    }
+    const QString model = inputs.value("model_dir").toString();
+    if (check_model_files && !model.isEmpty()) {
+        const QDir directory(model);
+        QFile manifest(directory.filePath("manifest.json"));
+        QJsonArray files;
+        if (manifest.open(QIODevice::ReadOnly)) {
+            files = QJsonDocument::fromJson(manifest.readAll()).object().value("files").toArray();
+        }
+        QStringList required{"model_inference.py"};
+        for (const QJsonValue& value : files) {
+            const QString relative = value.toObject().value("path").toString();
+            // Only check runtime files under this model directory.
+            if (QDir::cleanPath(relative) == relative && QDir::isRelativePath(relative)
+                && (relative.startsWith("models/") || relative.startsWith("risk_b/")
+                    || relative.startsWith("layer_ppo/"))) {
+                required.append(relative);
+            }
+        }
+        for (const QString& relative : required) {
+            const QFileInfo file(directory.filePath(relative));
+            if (!file.isFile() || !file.isReadable()) {
+                issues.messages.append(QObject::tr("Seed 47 模型文件缺失或无法读取：%1")
+                    .arg(QDir::toNativeSeparators(file.absoluteFilePath())));
+            }
+        }
+    }
+    return issues;
+}
+
+bool IsSha256(const QJsonValue& value) {
+    const QByteArray digest = value.toString().toLatin1();
+    return digest.size() == 64 && QByteArray::fromHex(digest).toHex() == digest;
+}
+
+bool IsRatio(const QJsonValue& value) {
+    const double ratio = value.toDouble(-1);
+    return ratio >= 0 && ratio <= 1;
+}
+
+QString NowUtc() {
+    return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+}
+
+QJsonObject PublishedRun(const QJsonObject& project) {
+    const QJsonValue run_id = project.value("published_result").toObject().value("run_id");
+    if (run_id.isString()) {
+        for (const QJsonValue& value : project.value("runs").toArray()) {
+            const QJsonObject run = value.toObject();
+            if (run.value("run_id") == run_id) {
+                return run;
+            }
+        }
+    }
+    return {};
+}
+
+bool ResultSamples(const QJsonObject& result, QVector<sampling::Sample>* samples) {
+    const QJsonObject grid = result.value("grid").toObject();
+    const QJsonArray t = grid.value("transform").toArray();
+    const int width = grid.value("width").toInt();
+    const int height = grid.value("height").toInt();
+    if (t.size() != 6 || width <= 0 || height <= 0 || grid.value("crs").toString().isEmpty()) {
+        return false;
+    }
+    for (const QJsonValue& coefficient : t) {
+        if (!coefficient.isDouble() || !std::isfinite(coefficient.toDouble())) {
+            return false;
+        }
+    }
+    const QTransform pixel_to_map(t[0].toDouble(), t[3].toDouble(), t[1].toDouble(),
+        t[4].toDouble(), t[2].toDouble(), t[5].toDouble());
+    const QJsonArray points = result.value("points").toArray();
+    if (points.isEmpty() || points.size() > kMaxSeed47Budget) {
+        return false;
+    }
+    samples->reserve(points.size());
+    QSet<QString> ids;
+    QSet<quint64> pixels;
+    for (const QJsonValue& value : points) {
+        const QJsonObject point = value.toObject();
+        const int row = point.value("row").toInt(-1);
+        const int col = point.value("col").toInt(-1);
+        const QString id = point.value("point_id").toString();
+        const double risk = point.value("risk").toDouble(-1);
+        const QJsonValue code = point.value("product_code");
+        const quint64 pixel = (quint64(row) << 32) | quint64(col);
+        if (row < 0 || row >= height || col < 0 || col >= width
+            || point.value("rank").toInt() != samples->size() + 1
+            || id.isEmpty() || ids.contains(id) || pixels.contains(pixel)
+            || !(risk >= 0 && risk <= 1) || !code.isDouble() || std::trunc(code.toDouble()) != code.toDouble()) {
+            return false;
+        }
+        ids.insert(id);
+        pixels.insert(pixel);
+        const QPointF xy = pixel_to_map.map(QPointF(col + 0.5, row + 0.5));
+        if (!std::isfinite(xy.x()) || !std::isfinite(xy.y())) {
+            return false;
+        }
+        sampling::Sample sample;
+        sample.sample_id = samples->size() + 1;
+        sample.x = xy.x();
+        sample.y = xy.y();
+        samples->push_back(sample);
+    }
+    return true;
+}
+
+bool ValidPublishedResult(const QJsonObject& result, const QJsonObject& run) {
+    const QJsonObject request = run.value("request").toObject();
+    const QJsonObject models = result.value("models").toObject();
+    const QJsonObject checkpoint = models.value("seed47_checkpoint").toObject();
+    const QJsonObject risks = result.value("risk_summary").toObject();
+    const QJsonValue minimum = risks.value("min");
+    const QJsonValue maximum = risks.value("max");
+    QVector<sampling::Sample> samples;
+    if (run.value("status").toString() != "succeeded"
+        || result.value("protocol_version").toInt() != 1
+        || result.value("job_id") != request.value("job_id")
+        || result.value("seed") != request.value("seed")
+        || result.value("budget") != request.value("budget")
+        || !IsSha256(models.value("b_model_id"))
+        || checkpoint.value("seed").toInt() != 47 || checkpoint.value("training_episodes").toInt() != 30400
+        || !IsSha256(checkpoint.value("sha256"))
+        || !IsRatio(minimum) || !IsRatio(maximum) || minimum.toDouble() > maximum.toDouble()
+        || !ResultSamples(result, &samples) || samples.size() != request.value("budget").toInt()) {
+        return false;
+    }
+
+    const QJsonObject grid = result.value("grid").toObject();
+    const double total = grid.value("valid_pixel_count").toDouble(-1);
+    const double grid_size = double(grid.value("width").toInt()) * grid.value("height").toInt();
+    if (total <= 0 || total >= 0x1p53 || total > grid_size || std::trunc(total) != total) {
+        return false;
+    }
+    QHash<int, int> observed;
+    QSet<qint64> selected;
+    const QJsonArray codes = request.value("legend_codes").toArray();
+    for (const QJsonValue& value : result.value("points").toArray()) {
+        const QJsonObject point = value.toObject();
+        const int layer = point.value("layer").toInt(-1);
+        const double index = point.value("pixel_index").toDouble(-1);
+        const double risk = point.value("risk").toDouble();
+        if (layer < 0 || index < 0 || index >= total || std::trunc(index) != index
+            || selected.contains(static_cast<qint64>(index))
+            || point.value("risk_group").toInt(-1) < 0
+            || risk < minimum.toDouble() || risk > maximum.toDouble()
+            || !codes.contains(point.value("product_code"))) {
+            return false;
+        }
+        selected.insert(static_cast<qint64>(index));
+        ++observed[layer];
+    }
+
+    qint64 remaining = static_cast<qint64>(total);
+    for (const QJsonValue& value : result.value("layers").toArray()) {
+        const QJsonObject layer = value.toObject();
+        const int id = layer.value("layer").toInt(-1);
+        const int n = layer.value("n_h").toInt(-1);
+        const double count = layer.value("N_h").toDouble(-1);
+        if (id < 0 || n <= 0 || observed.take(id) != n || count < n
+            || count > remaining || std::trunc(count) != count) {
+            return false;
+        }
+        remaining -= static_cast<qint64>(count);
+    }
+    return observed.isEmpty() && remaining == 0;
+}
+
 
 QString RuntimePath(const char* environment_key, const QString& relative_path) {
     const QString configured = qEnvironmentVariable(environment_key);
@@ -93,8 +343,9 @@ bool MatchesEvaluationGrid(const sampling::RasterInfo& info, const QJsonObject& 
 
 class Seed47Page final : public QWidget {
 public:
-    explicit Seed47Page(MapCanvas* map, QWidget* parent)
-        : QWidget(parent), map_(map), job_id_(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
+    Seed47Page(MapCanvas* map, QWidget* parent, std::function<void()> changed)
+        : QWidget(parent), map_(map), changed_(std::move(changed)),
+          job_id_(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
         setObjectName("seed47_page");
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(12, 12, 12, 12);
@@ -208,6 +459,112 @@ public:
             SetStatus(tr("正在取消本地评估…"));
             process_->Cancel();
         });
+        initial_form_ = ReadForm();
+        for (const auto& field : TextFields()) {
+            connect(field.second, &QLineEdit::textChanged, this, [this] { NotifyChanged(); });
+        }
+        connect(legend_, &QPlainTextEdit::textChanged, this, [this] { NotifyChanged(); });
+        connect(mode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { NotifyChanged(); });
+    }
+
+    QJsonObject Capture(bool fingerprint) {
+        const QJsonObject form = ReadForm();
+        if (state_.isEmpty() && form == initial_form_) {
+            return {};
+        }
+        state_.insert("version", kSeed47ProjectVersion);
+        state_.insert("job_id", job_id_);
+        state_.insert("form", form);
+        const QJsonObject previous = state_.value("form_fingerprints").toObject();
+        QJsonObject fingerprints;
+        if (fingerprint) {
+            fingerprints = FingerprintInputs(form, previous);
+        } else {
+            for (const InputFile& file : InputFiles(form)) {
+                if (previous.contains(file.path)) {
+                    fingerprints.insert(file.path, previous.value(file.path));
+                }
+            }
+        }
+        state_.insert("form_fingerprints", fingerprints);
+        if (!state_.contains("runs")) {
+            state_.insert("runs", QJsonArray());
+            ResetReviewAndReport();
+        }
+        return state_;
+    }
+
+    QStringList Restore(const QJsonObject& state) {
+        const QScopedValueRollback<bool> restoring(restoring_, true);
+        if (owns_run_) {
+            owns_run_ = false;
+            process_->Cancel();
+        }
+        if (process_ != nullptr) {
+            RefreshButtons();
+        }
+        state_ = state;
+        job_id_ = state.value("job_id").toString();
+        if (state.isEmpty()) {
+            job_id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        }
+        const QJsonObject form = state.isEmpty() ? initial_form_ : state.value("form").toObject();
+        for (const auto& field : TextFields()) {
+            field.second->setText(form.value(field.first).toString());
+        }
+        legend_->setPlainText(form.value("legend").toString());
+        mode_->setCurrentIndex(mode_->findData(form.value("review_mode").toString()));
+        map_->ClearAllLayers();
+        summary_->hide();
+        progress_->setValue(0);
+        SetStatus({});
+        reference_warnings_.clear();
+        if (state.isEmpty()) {
+            return {};
+        }
+
+        QJsonArray runs = state_.value("runs").toArray();
+        // A saved in-flight run cannot resume in a fresh application session.
+        if (!runs.isEmpty() && runs.last().toObject().value("status").toString() == "running") {
+            QJsonObject interrupted = runs.last().toObject();
+            interrupted.insert("status", "interrupted");
+            runs.replace(runs.size() - 1, interrupted);
+            state_.insert("runs", runs);
+        }
+
+        QHash<QString, QString> checked;
+        reference_warnings_ = CheckInputs(form, state_.value("form_fingerprints").toObject(),
+            &checked, true).messages;
+        const QJsonObject result = state_.value("published_result").toObject();
+        if (!result.isEmpty()) {
+            const QJsonObject run = PublishedRun(state_);
+            const QJsonObject request = run.value("request").toObject();
+            const InputIssues published_issues = CheckInputs(request,
+                run.value("input_fingerprints").toObject(), &checked, true);
+            reference_warnings_.append(published_issues.messages);
+            const QString product = published_issues.classification_available
+                ? request.value("product_tiff").toString() : QString();
+            QVector<sampling::Sample> samples;
+            ResultSamples(result, &samples);
+            const bool has_preview = DisplayResult(result, samples, product);
+            if (!has_preview && published_issues.classification_available) {
+                reference_warnings_.append(tr("Seed 47 分类图预览不可用：%1")
+                    .arg(QDir::toNativeSeparators(product)));
+            }
+            progress_->setValue(100);
+        }
+        reference_warnings_.removeDuplicates();
+        QString status = result.isEmpty() ? QString() : tr("已恢复上次成功评估的样点。");
+        const QString last_status = runs.isEmpty() ? QString() : runs.last().toObject().value("status").toString();
+        if (last_status == "failed") {
+            status = tr("最近一次运行失败。") + status;
+        } else if (last_status == "cancelled") {
+            status = tr("最近一次运行已取消。") + status;
+        } else if (last_status == "interrupted") {
+            status = tr("最近一次运行在保存时尚未完成。") + status;
+        }
+        SetStatus(status, result.isEmpty() ? UiTheme::FeedbackState::kNone : UiTheme::FeedbackState::kSuccess);
+        return reference_warnings_;
     }
 
     void Bind(sampling::Seed47Process* process) {
@@ -223,6 +580,11 @@ public:
                 return;
             }
 
+            QJsonObject run = LastRun();
+            if (!run.contains("run_id")) {
+                run.insert("run_id", event.value("run_id"));
+                ReplaceLastRun(run);
+            }
             progress_->setValue(event.value("percent").toInt());
             const QString stage = event.value("stage").toString();
             if (event.value("status").toString() == "succeeded") {
@@ -235,28 +597,114 @@ public:
                 SetStatus(tr("正在写入抽样结果…"));
             }
         });
-        connect(process_, &sampling::Seed47Process::Finished, this,
-            [this](sampling::Seed47Process::Outcome outcome, const QString& message) {
-                const bool from_page = owns_run_;
-                owns_run_ = false;
-                RefreshButtons();
-                if (!from_page) {
-                    return;
-                }
-
-                using Outcome = sampling::Seed47Process::Outcome;
-                if (outcome == Outcome::Succeeded) {
-                    progress_->setValue(100);
-                    DisplayResult(process_->LastResult());
-                } else if (outcome == Outcome::Cancelled) {
-                    SetStatus(tr("本地评估已取消。"));
-                } else {
-                    SetStatus(message, UiTheme::FeedbackState::kError);
-                }
-            });
+        connect(process_, &sampling::Seed47Process::Finished, this, &Seed47Page::HandleFinished);
     }
 
 private:
+    using TextField = std::pair<const char*, QLineEdit*>;
+    std::array<TextField, 11> TextFields() const {
+        return {{{"product_tiff", product_}, {"spectral_tiff", spectral_}, {"model_dir", model_dir_},
+            {"year", year_}, {"gee_project", gee_project_}, {"seed", seed_}, {"budget", budget_},
+            {"t_low", low_}, {"t_review", review_}, {"low_ratio", low_ratio_}, {"medium_ratio", medium_ratio_}}};
+    }
+
+    QJsonObject ReadForm() const {
+        QJsonObject form;
+        for (const auto& field : TextFields()) {
+            form.insert(field.first, field.second->text());
+        }
+        for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir"}) {
+            const QString path = form.value(key).toString().trimmed();
+            form.insert(key, path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath());
+        }
+        form.insert("legend", legend_->toPlainText());
+        form.insert("review_mode", mode_->currentData().toString());
+        return form;
+    }
+
+    void ResetReviewAndReport() {
+        const QJsonObject initial{{"status", "not_started"}};
+        state_.insert("review", initial);
+        state_.insert("report", initial);
+    }
+
+    void NotifyChanged() {
+        if (!restoring_) {
+            changed_();
+        }
+    }
+
+    QJsonObject LastRun() const {
+        return state_.value("runs").toArray().last().toObject();
+    }
+
+    void ReplaceLastRun(const QJsonObject& run) {
+        QJsonArray runs = state_.value("runs").toArray();
+        runs.replace(runs.size() - 1, run);
+        state_.insert("runs", runs);
+        NotifyChanged();
+    }
+
+    void FinishRun(const QString& status, const QString& message, const QJsonValue& run_id = {}) {
+        QJsonObject run = LastRun();
+        run.insert("status", status);
+        run.insert("finished_at", NowUtc());
+        run.insert("message", message);
+        if (run_id.isString()) {
+            run.insert("run_id", run_id);
+        }
+        ReplaceLastRun(run);
+    }
+
+    void HandleFinished(sampling::Seed47Process::Outcome outcome, const QString& message) {
+        const bool from_page = owns_run_;
+        owns_run_ = false;
+        RefreshButtons();
+        if (!from_page) {
+            return;
+        }
+
+        using Outcome = sampling::Seed47Process::Outcome;
+        if (outcome == Outcome::Cancelled) {
+            const QString cancelled = tr("本地评估已取消。");
+            FinishRun("cancelled", cancelled);
+            SetStatus(cancelled);
+            return;
+        }
+        if (outcome == Outcome::Failed) {
+            FinishRun("failed", message);
+            SetStatus(message, UiTheme::FeedbackState::kError);
+            return;
+        }
+
+        const QJsonObject run = LastRun();
+        const QJsonObject request = run.value("request").toObject();
+        const QJsonObject result = process_->LastResult();
+        QHash<QString, QString> checked;
+        const QStringList issues = CheckInputs(request, run.value("input_fingerprints").toObject(),
+            &checked, false).messages;
+        QVector<sampling::Sample> samples;
+        if (!issues.isEmpty() || !ResultSamples(result, &samples)) {
+            const QString error = issues.isEmpty()
+                ? tr("结果的像元中心超出地图可显示范围。") : issues.join('\n');
+            FinishRun("failed", error, result.value("run_id"));
+            SetStatus(error, UiTheme::FeedbackState::kError);
+            return;
+        }
+
+        state_.insert("published_result", result);
+        ResetReviewAndReport();
+        FinishRun("succeeded", message, result.value("run_id"));
+        reference_warnings_.clear();
+        progress_->setValue(100);
+        if (DisplayResult(result, samples, request.value("product_tiff").toString())) {
+            SetStatus(tr("本地评估已完成。"), UiTheme::FeedbackState::kSuccess);
+        } else {
+            SetStatus(tr("本地评估已完成。分类图预览不可用，地图已显示样点。"),
+                UiTheme::FeedbackState::kWarning);
+        }
+    }
+
     static QLineEdit* AddField(QFormLayout* form, const QString& label, const char* object_name) {
         auto* field = new QLineEdit();
         field->setObjectName(QString::fromLatin1(object_name));
@@ -295,9 +743,17 @@ private:
     }
 
     void SetStatus(const QString& message, UiTheme::FeedbackState state = UiTheme::FeedbackState::kNone) {
-        status_->setText(message.section('\n', 0, 2));
-        status_->setToolTip(message.contains('\n')
-            ? "<pre>" + message.toHtmlEscaped() + "</pre>" : QString());
+        QStringList lines = reference_warnings_;
+        if (!message.isEmpty()) {
+            lines.prepend(message);
+        }
+        const QString detail = lines.join('\n');
+        status_->setText(detail.section('\n', 0, 2));
+        status_->setToolTip(detail.contains('\n')
+            ? "<pre>" + detail.toHtmlEscaped() + "</pre>" : QString());
+        if (!reference_warnings_.isEmpty() && state != UiTheme::FeedbackState::kError) {
+            state = UiTheme::FeedbackState::kWarning;
+        }
         UiTheme::SetFeedbackState(status_, state);
     }
 
@@ -415,52 +871,41 @@ private:
             RefreshButtons();
             return;
         }
-        product_path_ = request.value("product_tiff").toString();
+        const QString product_path = request.value("product_tiff").toString();
         const QString app_data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         const sampling::Seed47RunRequest options{
             RuntimePath("SEED47_PYTHON", "out/seed47-python310/python.exe"),
             RuntimePath("SEED47_WORKER", "python/seed47/worker.py"),
-            QFileInfo(product_path_).absolutePath(),
+            QFileInfo(product_path).absolutePath(),
             app_data.isEmpty() ? QString() : QDir(app_data).filePath("seed47/runs"),
             request,
         };
+        Capture(false);
+        const QJsonObject fingerprints = FingerprintInputs(request);
+        // The published result keeps its own run snapshot when the editable form changes.
+        state_.insert("form_fingerprints", fingerprints);
+        QJsonArray runs = state_.value("runs").toArray();
+        runs.append(QJsonObject{{"request", request}, {"input_fingerprints", fingerprints},
+            {"attempt_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"status", "running"}, {"started_at", NowUtc()}});
+        state_.insert("runs", runs);
         owns_run_ = true;
+        NotifyChanged();
         progress_->setValue(0);
         SetStatus(tr("正在启动本地评估…"));
         const QString error = process_->Start(options);
         if (!error.isEmpty()) {
             owns_run_ = false;
+            FinishRun("failed", error);
             SetStatus(error, UiTheme::FeedbackState::kError);
         }
         RefreshButtons();
     }
 
-    void DisplayResult(const QJsonObject& result) {
-        const QJsonObject grid = result.value("grid").toObject();
-        const QJsonArray t = grid.value("transform").toArray();
-        const QTransform pixel_to_map(t[0].toDouble(), t[3].toDouble(), t[1].toDouble(),
-            t[4].toDouble(), t[2].toDouble(), t[5].toDouble());
-        const QJsonArray points = result.value("points").toArray();
-        QVector<sampling::Sample> samples;
-        samples.reserve(points.size());
-        for (const QJsonValue value : points) {
-            const QJsonObject point = value.toObject();
-            const QPointF xy = pixel_to_map.map(
-                QPointF(point.value("col").toInt() + 0.5, point.value("row").toInt() + 0.5));
-            if (!std::isfinite(xy.x()) || !std::isfinite(xy.y())) {
-                SetStatus(tr("结果的像元中心超出地图可显示范围。"), UiTheme::FeedbackState::kError);
-                return;
-            }
-            sampling::Sample sample;
-            sample.sample_id = point.value("rank").toInt();
-            sample.x = xy.x();
-            sample.y = xy.y();
-            samples.push_back(sample);
-        }
-
+    bool DisplayResult(const QJsonObject& result, const QVector<sampling::Sample>& samples,
+        const QString& product_path) {
         sampling::RasterReader raster;
-        const auto opened = raster.Open(product_path_);
-        const bool has_preview = opened.ok && MatchesEvaluationGrid(raster.info(), grid)
+        const bool has_preview = !product_path.isEmpty() && raster.Open(product_path).ok
+            && MatchesEvaluationGrid(raster.info(), result.value("grid").toObject())
             && map_->SetRasterLayer(raster.display_data());
         if (!has_preview) {
             map_->ClearLayer(MapLayerType::kClassificationMap);
@@ -472,17 +917,16 @@ private:
         summary_->setText(tr("地图显示 %1 个样点 · %2 个原抽样层")
             .arg(samples.size()).arg(result.value("layers").toArray().size()));
         summary_->show();
-        if (has_preview) {
-            SetStatus(tr("本地评估已完成。"), UiTheme::FeedbackState::kSuccess);
-        } else {
-            SetStatus(tr("本地评估已完成。分类图预览不可用，地图已显示样点。"),
-                UiTheme::FeedbackState::kWarning);
-        }
+        return has_preview;
     }
 
     MapCanvas* map_;
-    const QString job_id_;
-    QString product_path_;
+    const std::function<void()> changed_;
+    QString job_id_;
+    QJsonObject initial_form_;
+    QJsonObject state_;
+    QStringList reference_warnings_;
+    bool restoring_ = false;
     sampling::Seed47Process* process_ = nullptr;
     bool owns_run_ = false;
     QLineEdit* product_ = nullptr;
@@ -507,9 +951,144 @@ private:
 
 }  // namespace
 
+namespace remote_sampling_validator_internal {
+
+QString ValidateSeed47Project(const QJsonValue& value) {
+    const QJsonObject state = value.toObject();
+    if (state.value("version").toInt() != kSeed47ProjectVersion) {
+        return QObject::tr("Seed 47 工程数据版本无效或不受支持。");
+    }
+    const QJsonObject form = state.value("form").toObject();
+    for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir", "year", "gee_project",
+            "seed", "budget", "t_low", "t_review", "low_ratio", "medium_ratio", "legend", "review_mode"}) {
+        if (!form.value(key).isString()) {
+            return QObject::tr("Seed 47 工程表单字段无效：%1").arg(QString::fromLatin1(key));
+        }
+    }
+    const QString job_id = state.value("job_id").toString();
+    const QString mode = form.value("review_mode").toString();
+    if (QUuid(job_id).isNull() || (mode != "full" && mode != "random")
+        || !state.value("runs").isArray() || !state.value("form_fingerprints").isObject()
+        || state.value("review").toObject().value("status").toString().isEmpty()
+        || state.value("report").toObject().value("status").toString().isEmpty()) {
+        return QObject::tr("Seed 47 工程的任务标识、表单、运行记录或核验与报告状态无效。");
+    }
+
+    for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir"}) {
+        const QString path = form.value(key).toString();
+        if (!path.isEmpty() && !QDir::isAbsolutePath(path)) {
+            return QObject::tr("Seed 47 工程表单的输入路径无效：%1").arg(path);
+        }
+    }
+    const QJsonObject draft_fingerprints = state.value("form_fingerprints").toObject();
+    for (const InputFile& file : InputFiles(form)) {
+        const QJsonValue fingerprint = draft_fingerprints.value(file.path);
+        if (!fingerprint.isUndefined() && (!fingerprint.isString()
+            || (!fingerprint.toString().isEmpty() && !IsSha256(fingerprint)))) {
+            return QObject::tr("Seed 47 工程表单的输入指纹无效：%1").arg(file.path);
+        }
+    }
+
+    const QJsonArray runs = state.value("runs").toArray();
+    QSet<QString> attempt_ids;
+    QSet<QString> run_ids;
+    QString last_success;
+    for (int index = 0; index < runs.size(); ++index) {
+        const QJsonObject run = runs.at(index).toObject();
+        const QString attempt_id = run.value("attempt_id").toString();
+        const QString run_id = run.value("run_id").toString();
+        const QString status = run.value("status").toString();
+        const QJsonObject request = run.value("request").toObject();
+        const int budget = request.value("budget").toInt();
+        const double seed = request.value("seed").toDouble(-1);
+        const QJsonValue t_low = request.value("t_low");
+        const QJsonValue t_review = request.value("t_review");
+        const QString review_mode = request.value("review_mode").toString();
+        const QJsonObject ratios = request.value("review_ratios").toObject();
+        const bool finished = status == "succeeded" || status == "failed" || status == "cancelled";
+        if (QUuid(attempt_id).isNull() || attempt_ids.contains(attempt_id)
+            || (run.contains("run_id") && (QUuid(run_id).isNull() || run_ids.contains(run_id)))
+            || (status == "succeeded" && run_id.isEmpty())
+            || (!finished && status != "interrupted" && (status != "running" || index != runs.size() - 1))
+            || !QDateTime::fromString(run.value("started_at").toString(), Qt::ISODateWithMs).isValid()
+            || (finished && (!run.value("message").isString()
+                || !QDateTime::fromString(run.value("finished_at").toString(), Qt::ISODateWithMs).isValid()))
+            || request.value("job_id") != state.value("job_id")
+            || request.value("protocol_version").toInt() != 1
+            || request.value("operation").toString() != "sample_local"
+            || seed < 0 || std::trunc(seed) != seed
+            || budget < 1 || budget > kMaxSeed47Budget
+            || request.value("year").toInt() < 1 || request.value("year").toInt() > 9999
+            || request.value("legend_codes").toArray().isEmpty()
+            || !IsRatio(t_low) || !IsRatio(t_review) || t_low.toDouble() >= t_review.toDouble()
+            || (review_mode != "full" && review_mode != "random")
+            || (review_mode == "random" && (!IsRatio(ratios.value("low")) || !IsRatio(ratios.value("medium"))))
+            || !run.value("input_fingerprints").isObject()) {
+            return QObject::tr("Seed 47 工程第 %1 条运行记录无效。").arg(index + 1);
+        }
+        const QJsonObject fingerprints = run.value("input_fingerprints").toObject();
+        for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir"}) {
+            if (!QDir::isAbsolutePath(request.value(key).toString())) {
+                return QObject::tr("Seed 47 工程第 %1 条运行记录的输入路径无效。").arg(index + 1);
+            }
+        }
+        for (const InputFile& file : InputFiles(request)) {
+            const QJsonValue fingerprint = fingerprints.value(file.path);
+            const bool can_be_empty = status != "succeeded" || file.optional;
+            if (!IsSha256(fingerprint) && !(can_be_empty && fingerprint.isString()
+                && fingerprint.toString().isEmpty())) {
+                return QObject::tr("Seed 47 工程第 %1 条运行记录的输入指纹无效。").arg(index + 1);
+            }
+        }
+        attempt_ids.insert(attempt_id);
+        if (!run_id.isEmpty()) {
+            run_ids.insert(run_id);
+        }
+        if (status == "succeeded") {
+            last_success = run_id;
+        }
+    }
+
+    const QJsonValue published = state.value("published_result");
+    if (last_success.isEmpty() && published.isUndefined()) {
+        return {};
+    }
+    const QJsonObject result = published.toObject();
+    if (last_success.isEmpty() || result.value("run_id").toString() != last_success
+        || !ValidPublishedResult(result, PublishedRun(state))) {
+        return QObject::tr("Seed 47 工程已发布成果的模型、网格、样点、原抽样层或运行标识无效。");
+    }
+    return {};
+}
+
+}  // namespace remote_sampling_validator_internal
+
 int RemoteSamplingValidator::CreateSeed47Page(MapCanvas* map) {
-    auto* page = new Seed47Page(map, task_tab_widget_);
+    auto* page = new Seed47Page(map, task_tab_widget_, [this] {
+        task_state_.seed47 = static_cast<Seed47Page*>(seed47_page_)->Capture(false);
+        MarkDirty();
+    });
+    seed47_page_ = page;
     // The window creates the shared QProcess controller after its central area.
     QTimer::singleShot(0, page, [this, page] { page->Bind(findChild<sampling::Seed47Process*>()); });
     return task_tab_widget_->addTab(page, tr("Seed 47 评估"));
+}
+
+void RemoteSamplingValidator::CaptureSeed47State() {
+    if (seed47_page_ != nullptr) {
+        task_state_.seed47 = static_cast<Seed47Page*>(seed47_page_)->Capture(true);
+        if (!task_state_.seed47.isEmpty()) {
+            task_state_.current_page_index = task_tab_widget_->currentIndex();
+        }
+    }
+}
+
+QStringList RemoteSamplingValidator::RestoreSeed47State() {
+    if (seed47_page_ == nullptr) {
+        return {};
+    }
+    auto* page = static_cast<Seed47Page*>(seed47_page_);
+    const QStringList warnings = page->Restore(task_state_.seed47);
+    task_state_.seed47 = page->Capture(false);
+    return warnings;
 }

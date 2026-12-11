@@ -2197,6 +2197,9 @@ namespace remote_sampling_validator_internal {
 			QStringLiteral("crs"),
 			crs);
 
+		if (!state.seed47.isEmpty()) {
+			root.insert(QStringLiteral("seed47"), state.seed47);
+		}
 		return root;
 	}
 
@@ -2774,6 +2777,16 @@ namespace remote_sampling_validator_internal {
 					"Legacy project version 1-4 did not store sample CRS; "
 					"sample coordinates are interpreted in the "
 					"classification raster CRS."));
+		}
+
+		const QJsonValue seed47 = root.value(QStringLiteral("seed47"));
+		if (!seed47.isUndefined()) {
+			const QString error = ValidateSeed47Project(seed47);
+			if (!error.isEmpty()) {
+				SetTaskParseError(error_message, error);
+				return false;
+			}
+			next_state.seed47 = seed47.toObject();
 		}
 
 		*output = std::move(next_state);

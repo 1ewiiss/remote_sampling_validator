@@ -11,6 +11,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonObject>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QDir>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QTreeWidget>
@@ -101,6 +102,7 @@ SaveTaskToFile(
     }
 
     CaptureBatchDefaults();
+    CaptureSeed47State();
 
     QString normalized_path =
         QFileInfo(file_path)
@@ -334,6 +336,7 @@ HandleNewTask() {
 
     task_state_ =
         std::move(next_state);
+    RestoreSeed47State();
     RestoreBatchDefaults();
     UpdateBatchOperationControls();
     has_active_task_ = true;
@@ -448,8 +451,8 @@ HandleOpenTask() {
         return;
     }
 
-    const ValidationTaskState previous_state =
-        task_state_;
+    ValidationTaskState previous_state = task_state_;
+    previous_state.current_page_index = task_tab_widget_->currentIndex();
 
     const QString previous_project_path =
         current_project_path_;
@@ -533,9 +536,12 @@ HandleOpenTask() {
             QDir::toNativeSeparators(
                 absolute_path)));
 
-    statusBar()->showMessage(
-        tr("工程打开成功"),
-        5000);
+    const auto& warnings = task_state_.compatibility_warnings;
+    if (warnings.size() > next_state.compatibility_warnings.size()) {
+        statusBar()->showMessage(warnings.at(next_state.compatibility_warnings.size()), 8000);
+    } else {
+        statusBar()->showMessage(tr("工程打开成功"), 5000);
+    }
 }
 
 bool RemoteSamplingValidator::
@@ -940,6 +946,7 @@ RestoreTaskState(
 
     RestoreLayerVisibility();
     RefreshAccuracyEvaluationPage();
+    task_state_.compatibility_warnings.append(RestoreSeed47State());
 
     if (task_tab_widget_ != nullptr) {
         task_tab_widget_->setCurrentIndex(
@@ -1005,11 +1012,8 @@ ResetTaskUi() {
     }
 
     if (task_tab_widget_ != nullptr) {
-        QSignalBlocker blocker(
-            task_tab_widget_);
-
-        task_tab_widget_->
-            setCurrentIndex(0);
+        const QScopedValueRollback<bool> restoring(is_restoring_state_, true);
+        task_tab_widget_->setCurrentIndex(0);
     }
     selected_sample_index_ = -1;
     review_form_dirty_ = false;
