@@ -115,6 +115,9 @@
     <ClCompile Include="src\core\sampling_factory.cc">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\seed47_process.cc">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\core\simple_random_sampling.cc">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -294,6 +297,9 @@
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="src\core\batch_job_runner.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="src\core\seed47_process.h">
       <Filter>Header Files</Filter>
     </QtMoc>
   </ItemGroup>

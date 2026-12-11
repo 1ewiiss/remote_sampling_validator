@@ -170,6 +170,7 @@
     <ClCompile Include="src\core\sample_io.cc" />
     <ClCompile Include="src\core\sampling_engine.cc" />
     <ClCompile Include="src\core\sampling_factory.cc" />
+    <ClCompile Include="src\core\seed47_process.cc" />
     <ClCompile Include="src\core\simple_random_sampling.cc" />
     <ClCompile Include="src\core\strata_layer.cc" />
     <ClCompile Include="src\core\stratified_sampling.cc" />
@@ -212,6 +213,7 @@
     <ClInclude Include="src\core\sample_io.h" />
     <ClInclude Include="src\core\sampling_engine.h" />
     <ClInclude Include="src\core\sampling_factory.h" />
+    <QtMoc Include="src\core\seed47_process.h" />
     <ClInclude Include="src\core\simple_random_sampling.h" />
     <ClInclude Include="src\core\strata_layer.h" />
     <ClInclude Include="src\core\stratified_sampling.h" />
