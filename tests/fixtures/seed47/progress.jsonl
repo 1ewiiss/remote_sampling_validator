@@ -1,0 +1,3 @@
+{"protocol_version":1,"job_id":"SEED47-DEMO","run_id":"run-001","stage":"prepare","status":"running","percent":0}
+{"protocol_version":1,"job_id":"SEED47-DEMO","run_id":"run-001","stage":"write_result","status":"running","percent":50}
+{"protocol_version":1,"job_id":"SEED47-DEMO","run_id":"run-001","stage":"write_result","status":"succeeded","percent":100}
