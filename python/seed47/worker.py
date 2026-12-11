@@ -1,11 +1,16 @@
-"""Seed 47 process entry point for the smoke test and offline model check.
+"""Seed 47 worker for the smoke test, model check and local spectral sampling.
 
-For check_models, set model_dir in the request to the absolute path of the
+For check_models and sample_local, model_dir is the absolute path to the
 extracted Seed47_Model_Handoff directory containing manifest.json.
+
+sample_local uses product_tiff and spectral_tiff paths, an array of integer
+legend_codes, a positive budget and a nonnegative integer seed. The spectral
+GeoTIFF must match the product grid. Its 24 bands are reflectances in S1–S4
+order, each season ordered B2, B3, B4, B8, B11, B12.
 """
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
@@ -17,15 +22,20 @@ import sys
 PROTOCOL_VERSION = 1
 SMOKE_TEST = "smoke_test"
 CHECK_MODELS = "check_models"
+SAMPLE_LOCAL = "sample_local"
 RESULT_NAME = "result.json"
 MODEL_PACKAGES = ("numpy", "scipy", "scikit-learn", "joblib", "torch")
 WEIGHT_SUFFIXES = (".joblib", ".pt")
 
 
-class ModelCheckError(Exception):
+class OperationError(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+class ModelCheckError(OperationError):
+    """An error in the frozen model package or its self-check."""
 
 
 def read_request(path):
@@ -37,17 +47,30 @@ def read_request(path):
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise ValueError(f"protocol_version must be the integer {PROTOCOL_VERSION}")
     operation = request.get("operation")
-    if operation not in (SMOKE_TEST, CHECK_MODELS):
-        raise ValueError(f"operation must be {SMOKE_TEST!r} or {CHECK_MODELS!r}")
+    if operation not in (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL):
+        raise ValueError(
+            f"operation must be {SMOKE_TEST!r}, {CHECK_MODELS!r} or {SAMPLE_LOCAL!r}"
+        )
 
-    for field in ("job_id", "run_id", "output_dir"):
+    required_paths = ("product_tiff", "spectral_tiff") if operation == SAMPLE_LOCAL else ()
+    for field in ("job_id", "run_id", "output_dir", *required_paths):
         value = request.get(field)
         if not isinstance(value, str) or not value.strip() or "\0" in value:
             raise ValueError(f"{field} must be a non-empty string without NUL")
-    if operation == CHECK_MODELS:
+    if operation in (CHECK_MODELS, SAMPLE_LOCAL):
         model_dir = request.get("model_dir")
         if not isinstance(model_dir, str) or "\0" in model_dir or not Path(model_dir).is_absolute():
             raise ValueError("model_dir must be an absolute path to the extracted handoff")
+    if operation == SAMPLE_LOCAL:
+        legend = request.get("legend_codes")
+        if not isinstance(legend, list) or not legend or any(type(code) is not int for code in legend):
+            raise ValueError("legend_codes must be a non-empty array of integer product codes")
+        budget = request.get("budget")
+        if type(budget) is not int or budget <= 0:
+            raise ValueError("budget must be a positive integer")
+        seed = request.get("seed")
+        if type(seed) is not int or not 0 <= seed < 2**64:
+            raise ValueError("seed must be an integer in [0, 2**64 - 1]")
     return request
 
 
@@ -144,7 +167,8 @@ def check_model_environment(expected):
     return {**runtime, "packages": packages}
 
 
-def check_frozen_models(model_dir):
+@contextmanager
+def open_frozen_models(model_dir):
     identity, expected_runtime = read_model_manifest(model_dir)
     entry_path = model_dir / "model_inference.py"
     if not entry_path.is_file():
@@ -162,21 +186,71 @@ def check_frozen_models(model_dir):
                 raise ValueError("B model ID does not match the handoff manifest")
             if inference["CHECKPOINT_SHA256"] != identity["seed47_checkpoint"]["sha256"]:
                 raise ValueError("Seed 47 checkpoint SHA-256 does not match the handoff manifest")
-            inference["self_check"]()
-    except ImportError as error:
-        raise ModelCheckError("dependency_error", str(error)) from error
-    except Exception as error:
-        error_code = "model_check_failed"
-        if isinstance(error, FileNotFoundError) and error.filename:
-            if Path(error.filename).suffix in WEIGHT_SUFFIXES:
-                error_code = "missing_weights"
-        if getattr(error, "winerror", None) in (126, 127, 193, 1114):
-            error_code = "dependency_error"
-        raise ModelCheckError(error_code, str(error)) from error
+            yield inference, {"models": identity, "environment": runtime}
     finally:
         sys.path.remove(str(model_dir))
 
-    return {"models": identity, "environment": runtime}
+
+def check_frozen_models(model_dir):
+    try:
+        with open_frozen_models(model_dir) as (inference, metadata):
+            inference["self_check"]()
+    except ModelCheckError:
+        raise
+    except Exception as error:
+        raise ModelCheckError(operation_error_code(error, CHECK_MODELS), str(error)) from error
+    return metadata
+
+
+def sample_local(request):
+    if __package__:
+        from .grid import read_evaluation_grid
+        from . import sampling
+    else:
+        from grid import read_evaluation_grid
+        import sampling
+
+    try:
+        grid = read_evaluation_grid(request["product_tiff"], request["legend_codes"])
+        spectral = sampling.read_spectral_cube(request["spectral_tiff"], grid)
+    except (OSError, ValueError) as error:
+        raise OperationError("invalid_input", str(error)) from error
+
+    budget, seed = request["budget"], request["seed"]
+    with open_frozen_models(Path(request["model_dir"])) as (inference, metadata):
+        max_budget = min(grid.product.size, max(inference["TRAINING_BUDGETS"]))
+        if budget > max_budget:
+            raise OperationError("invalid_budget", f"budget must not exceed {max_budget}")
+
+        from risk_b.features import spatial_features
+
+        risk = sampling.predict_risks(
+            grid, spectral, inference["load_b_model"](), inference["predict_b"], spatial_features
+        )
+        result = sampling.draw_samples(
+            grid, risk, budget=budget, seed=seed, job_id=request["job_id"],
+            policy=inference["load_policy"](), sample_points=inference["sample_points"],
+        )
+
+    return {
+        **metadata,
+        **result,
+        "grid": grid.metadata(),
+        "budget": budget,
+        "seed": seed,
+        "risk_summary": {"min": float(risk.min()), "max": float(risk.max())},
+    }
+
+
+def operation_error_code(error, operation):
+    if isinstance(error, OperationError):
+        return error.code
+    if isinstance(error, ImportError) or getattr(error, "winerror", None) in (126, 127, 193, 1114):
+        return "dependency_error"
+    if isinstance(error, FileNotFoundError) and error.filename:
+        if Path(error.filename).suffix in WEIGHT_SUFFIXES:
+            return "missing_weights"
+    return "model_check_failed" if operation == CHECK_MODELS else "sample_local_failed"
 
 
 def main():
@@ -192,26 +266,33 @@ def main():
 
     run = {field: request[field] for field in ("protocol_version", "job_id", "run_id")}
     emit_progress(run, "prepare", "running", 0)
-    if request["operation"] == SMOKE_TEST:
+    operation = request["operation"]
+    if operation == SMOKE_TEST:
         result = smoke_test_result(run)
     else:
-        emit_progress(run, CHECK_MODELS, "running", 25)
+        emit_progress(run, operation, "running", 25)
         try:
-            result = {**run, **check_frozen_models(Path(request["model_dir"]))}
-        except ModelCheckError as error:
-            print(f"{CHECK_MODELS} [{error.code}]: {error}", file=sys.stderr)
-            emit_progress(run, CHECK_MODELS, "failed", 25, error_code=error.code)
+            if operation == CHECK_MODELS:
+                operation_result = check_frozen_models(Path(request["model_dir"]))
+            else:
+                operation_result = sample_local(request)
+            result = {**run, **operation_result}
+        except Exception as error:
+            error_code = operation_error_code(error, operation)
+            print(f"{operation} [{error_code}]: {error}", file=sys.stderr)
+            emit_progress(run, operation, "failed", 25, error_code=error_code)
             return 1
 
     emit_progress(run, "write_result", "running", 50)
     try:
+        result_json = json.dumps(result, indent=2, allow_nan=False) + "\n"
         output_dir = Path(request["output_dir"])
         # Claim this run's directory before writing any files.
         output_dir.mkdir(parents=True)
         pending = output_dir / f"{RESULT_NAME}.tmp"
-        pending.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        pending.write_text(result_json, encoding="utf-8")
         pending.replace(output_dir / RESULT_NAME)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         print(f"write_result: {error}", file=sys.stderr)
         emit_progress(run, "write_result", "failed", 50)
         return 1
