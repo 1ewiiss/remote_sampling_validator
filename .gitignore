@@ -33,6 +33,7 @@ out/
 moc_*.cpp
 qrc_*.cpp
 ui_*.h
+!/src/ui/ui_theme.h
 .qmake.stash
 
 # vcpkg manifest dependencies
