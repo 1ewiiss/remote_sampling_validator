@@ -1,12 +1,13 @@
-"""Seed 47 worker for model checks, local sampling, interpretation and accuracy reports.
+"""Seed 47 worker for model checks, sampling, interpretation and accuracy reports.
 
-For check_models and sample_local, model_dir is the absolute path to the
+For model checks and sampling, model_dir is the absolute path to the
 extracted Seed47_Model_Handoff directory containing manifest.json.
 
-sample_local uses product_tiff and spectral_tiff paths, an array of integer
-legend_codes, a positive budget and a nonnegative integer seed. The spectral
-GeoTIFF must match the product grid. Its 24 bands are reflectances in S1–S4
-order, each season ordered B2, B3, B4, B8, B11, B12.
+Sampling uses a product_tiff path, integer legend_codes, a positive budget
+and a nonnegative integer seed. sample_local takes an aligned spectral_tiff.
+sample_gee takes a gee_project, an integer year and optional gee_config
+overrides for the provisional settings in gee.py. Both deliver 24 reflectance
+bands to B in S1–S4 order, with B2, B3, B4, B8, B11, B12 per season.
 """
 
 import argparse
@@ -23,6 +24,7 @@ PROTOCOL_VERSION = 1
 SMOKE_TEST = "smoke_test"
 CHECK_MODELS = "check_models"
 SAMPLE_LOCAL = "sample_local"
+SAMPLE_GEE = "sample_gee"
 EXPORT_REVIEW = "export_review"
 IMPORT_REVIEW = "import_review"
 GENERATE_ACCURACY = "generate_accuracy"
@@ -50,20 +52,23 @@ def read_request(path):
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise ValueError(f"protocol_version must be the integer {PROTOCOL_VERSION}")
     operation = request.get("operation")
-    operations = (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL, EXPORT_REVIEW, IMPORT_REVIEW, GENERATE_ACCURACY)
+    operations = (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL, SAMPLE_GEE, EXPORT_REVIEW, IMPORT_REVIEW, GENERATE_ACCURACY)
     if operation not in operations:
         raise ValueError(f"operation must be one of {operations}")
 
-    required_paths = ("product_tiff", "spectral_tiff") if operation == SAMPLE_LOCAL else ()
+    required_paths = {
+        SAMPLE_LOCAL: ("product_tiff", "spectral_tiff"),
+        SAMPLE_GEE: ("product_tiff",),
+    }.get(operation, ())
     for field in ("job_id", "run_id", "output_dir", *required_paths):
         value = request.get(field)
         if not isinstance(value, str) or not value.strip() or "\0" in value:
             raise ValueError(f"{field} must be a non-empty string without NUL")
-    if operation in (CHECK_MODELS, SAMPLE_LOCAL):
+    if operation in (CHECK_MODELS, SAMPLE_LOCAL, SAMPLE_GEE):
         model_dir = request.get("model_dir")
         if not isinstance(model_dir, str) or "\0" in model_dir or not Path(model_dir).is_absolute():
             raise ValueError("model_dir must be an absolute path to the extracted handoff")
-    if operation == SAMPLE_LOCAL:
+    if operation in (SAMPLE_LOCAL, SAMPLE_GEE):
         legend = request.get("legend_codes")
         if not isinstance(legend, list) or not legend or any(type(code) is not int for code in legend):
             raise ValueError("legend_codes must be a non-empty array of integer product codes")
@@ -73,6 +78,13 @@ def read_request(path):
         seed = request.get("seed")
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError("seed must be an integer in [0, 2**64 - 1]")
+    if operation == SAMPLE_GEE:
+        project, year = request.get("gee_project"), request.get("year")
+        if not isinstance(project, str) or not project.strip() or "\0" in project:
+            raise ValueError("gee_project must be a non-empty project ID without NUL")
+        if type(year) is not int or not 1 <= year <= 9998:
+            raise ValueError("year must be an integer in [1, 9998]")
+        request["gee_project"] = project.strip()
     if operation in (EXPORT_REVIEW, IMPORT_REVIEW, GENERATE_ACCURACY):
         for field in ("sample_result", "saved_plan"):
             if not isinstance(request.get(field), dict):
@@ -105,11 +117,11 @@ def read_request(path):
     return request
 
 
-def emit_progress(run, stage, status, percent, *, error_code=None):
+def emit_progress(run, stage, status, percent, *, error_code=None, output=None):
     event = {**run, "stage": stage, "status": status, "percent": percent}
     if error_code is not None:
         event["error_code"] = error_code
-    print(json.dumps(event), flush=True)
+    print(json.dumps(event), file=output, flush=True)
 
 
 def smoke_test_result(run):
@@ -233,7 +245,7 @@ def check_frozen_models(model_dir):
     return metadata
 
 
-def sample_local(request):
+def sample(request, progress):
     if __package__:
         from .grid import read_evaluation_grid
         from . import sampling
@@ -241,13 +253,36 @@ def sample_local(request):
         from grid import read_evaluation_grid
         import sampling
 
+    from_gee = request["operation"] == SAMPLE_GEE
+    if from_gee:
+        if __package__:
+            from . import gee
+        else:
+            import gee
+
     try:
         grid = read_evaluation_grid(request["product_tiff"], request["legend_codes"])
-        spectral = sampling.read_spectral_cube(request["spectral_tiff"], grid)
+        if from_gee:
+            config = gee.GeeConfig.from_request(request.get("gee_config", {}))
+            sampling._validate_spatial_grid(grid)
+        else:
+            spectral = sampling.read_spectral_cube(request["spectral_tiff"], grid)
     except (OSError, ValueError) as error:
         raise OperationError("invalid_input", str(error)) from error
 
     budget, seed = request["budget"], request["seed"]
+    gee_metadata = {}
+    if from_gee:
+        if budget > grid.product.size:
+            raise OperationError("invalid_budget", "budget must not exceed the valid pixel count")
+        try:
+            spectral, diagnostics = gee.fetch_spectral_cube(
+                grid, request["gee_project"], request["year"], config, progress=progress
+            )
+        except gee.GeeError as error:
+            raise OperationError(error.code, str(error)) from error
+        gee_metadata["gee"] = diagnostics
+        progress("b_risk", 70)
     with open_frozen_models(Path(request["model_dir"])) as (inference, metadata):
         max_budget = min(grid.product.size, max(inference["TRAINING_BUDGETS"]))
         if budget > max_budget:
@@ -258,6 +293,8 @@ def sample_local(request):
         risk = sampling.predict_risks(
             grid, spectral, inference["load_b_model"](), inference["predict_b"], spatial_features
         )
+        if from_gee:
+            progress("ppo_sampling", 85)
         result = sampling.draw_samples(
             grid, risk, budget=budget, seed=seed, job_id=request["job_id"],
             policy=inference["load_policy"](), sample_points=inference["sample_points"],
@@ -266,6 +303,7 @@ def sample_local(request):
     return {
         **metadata,
         **result,
+        **gee_metadata,
         "grid": grid.metadata(),
         "budget": budget,
         "seed": seed,
@@ -287,7 +325,9 @@ def operation_error_code(error, operation):
     if isinstance(error, FileNotFoundError) and error.filename:
         if Path(error.filename).suffix in WEIGHT_SUFFIXES:
             return "missing_weights"
-    return "model_check_failed" if operation == CHECK_MODELS else "sample_local_failed"
+    if operation == CHECK_MODELS:
+        return "model_check_failed"
+    return f"{operation}_failed"
 
 
 def main():
@@ -307,7 +347,15 @@ def main():
     if operation == SMOKE_TEST:
         result = smoke_test_result(run)
     else:
-        emit_progress(run, operation, "running", 25)
+        stage, percent = operation, 5 if operation == SAMPLE_GEE else 25
+        emit_progress(run, stage, "running", percent)
+        progress_output = sys.stdout
+
+        def progress(next_stage, next_percent):
+            nonlocal stage, percent
+            stage, percent = next_stage, next_percent
+            emit_progress(run, stage, "running", percent, output=progress_output)
+
         try:
             if operation == CHECK_MODELS:
                 operation_result = check_frozen_models(Path(request["model_dir"]))
@@ -333,15 +381,16 @@ def main():
                     operation_result = review.read_interpretation(Path(request["workbook_path"]),
                         request["sample_result"], request["saved_plan"], request["legend"])
             else:
-                operation_result = sample_local(request)
+                operation_result = sample(request, progress)
             result = {**run, **operation_result}
         except Exception as error:
             error_code = operation_error_code(error, operation)
-            print(f"{operation} [{error_code}]: {error}", file=sys.stderr)
-            emit_progress(run, operation, "failed", 25, error_code=error_code)
+            print(f"{stage} [{error_code}]: {error}", file=sys.stderr)
+            emit_progress(run, stage, "failed", percent, error_code=error_code)
             return 1
 
-    emit_progress(run, "write_result", "running", 50)
+    write_percent = 95 if operation == SAMPLE_GEE else 50
+    emit_progress(run, "write_result", "running", write_percent)
     try:
         result_json = json.dumps(result, indent=2, allow_nan=False) + "\n"
         output_dir = Path(request["output_dir"])
@@ -359,7 +408,7 @@ def main():
         pending.replace(output_dir / RESULT_NAME)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"write_result: {error}", file=sys.stderr)
-        emit_progress(run, "write_result", "failed", 50)
+        emit_progress(run, "write_result", "failed", write_percent)
         return 1
 
     emit_progress(run, "write_result", "succeeded", 100)
