@@ -1,4 +1,4 @@
-"""Seed 47 worker for the smoke test, model check and local spectral sampling.
+"""Seed 47 worker for model checks, local sampling and review-package export.
 
 For check_models and sample_local, model_dir is the absolute path to the
 extracted Seed47_Model_Handoff directory containing manifest.json.
@@ -23,6 +23,7 @@ PROTOCOL_VERSION = 1
 SMOKE_TEST = "smoke_test"
 CHECK_MODELS = "check_models"
 SAMPLE_LOCAL = "sample_local"
+EXPORT_REVIEW = "export_review"
 RESULT_NAME = "result.json"
 MODEL_PACKAGES = ("numpy", "scipy", "scikit-learn", "joblib", "torch")
 WEIGHT_SUFFIXES = (".joblib", ".pt")
@@ -47,10 +48,9 @@ def read_request(path):
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise ValueError(f"protocol_version must be the integer {PROTOCOL_VERSION}")
     operation = request.get("operation")
-    if operation not in (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL):
-        raise ValueError(
-            f"operation must be {SMOKE_TEST!r}, {CHECK_MODELS!r} or {SAMPLE_LOCAL!r}"
-        )
+    operations = (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL, EXPORT_REVIEW)
+    if operation not in operations:
+        raise ValueError(f"operation must be one of {operations}")
 
     required_paths = ("product_tiff", "spectral_tiff") if operation == SAMPLE_LOCAL else ()
     for field in ("job_id", "run_id", "output_dir", *required_paths):
@@ -71,6 +71,14 @@ def read_request(path):
         seed = request.get("seed")
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError("seed must be an integer in [0, 2**64 - 1]")
+    if operation == EXPORT_REVIEW:
+        for field in ("sample_result", "review_parameters", "saved_plan"):
+            if not isinstance(request.get(field), dict):
+                raise ValueError(f"{field} must be an object")
+        if request["sample_result"].get("job_id") != request["job_id"]:
+            raise ValueError("sample result belongs to another job")
+        if type(request.get("year")) is not int or not isinstance(request.get("legend"), list):
+            raise ValueError("review export needs the sampling year and legend")
     return request
 
 
@@ -247,6 +255,8 @@ def operation_error_code(error, operation):
         return error.code
     if isinstance(error, ImportError) or getattr(error, "winerror", None) in (126, 127, 193, 1114):
         return "dependency_error"
+    if operation == EXPORT_REVIEW:
+        return "review_export_failed"
     if isinstance(error, FileNotFoundError) and error.filename:
         if Path(error.filename).suffix in WEIGHT_SUFFIXES:
             return "missing_weights"
@@ -274,6 +284,14 @@ def main():
         try:
             if operation == CHECK_MODELS:
                 operation_result = check_frozen_models(Path(request["model_dir"]))
+            elif operation == EXPORT_REVIEW:
+                if __package__:
+                    from . import review
+                else:
+                    import review
+
+                plan = review.make_plan(request["sample_result"], request["review_parameters"], request["saved_plan"])
+                operation_result = {"review_plan": plan, "package": review.PACKAGE_NAME}
             else:
                 operation_result = sample_local(request)
             result = {**run, **operation_result}
@@ -289,10 +307,13 @@ def main():
         output_dir = Path(request["output_dir"])
         # Claim this run's directory before writing any files.
         output_dir.mkdir(parents=True)
+        if operation == EXPORT_REVIEW:
+            review.write_package(output_dir / review.PACKAGE_NAME, request["sample_result"],
+                                 request["year"], request["legend"], result["review_plan"])
         pending = output_dir / f"{RESULT_NAME}.tmp"
         pending.write_text(result_json, encoding="utf-8")
         pending.replace(output_dir / RESULT_NAME)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"write_result: {error}", file=sys.stderr)
         emit_progress(run, "write_result", "failed", 50)
         return 1
