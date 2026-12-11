@@ -1,14 +1,18 @@
 """Create and reuse a Seed 47 review plan and export its interpretation package."""
 
-from collections import defaultdict
-from decimal import Decimal, ROUND_CEILING
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import hashlib
 from io import BytesIO
 import math
 from pathlib import Path
+import posixpath
 import random
+import re
 from xml.etree import ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 
 GROUPS = {"low": "低风险", "medium": "中风险", "high": "高风险"}
@@ -294,3 +298,262 @@ def write_package(path: Path, result, year, legend, plan):
             sheets.append((label, rows, widths, True))
         sheets.append(("说明", _instructions(result, year, legend, plan), (28, 115), False))
         archive.writestr("interpretation.xlsx", _workbook(sheets))
+
+
+@dataclass(frozen=True)
+class _Cell:
+    kind: str = ""
+    text: str = ""
+    style: int = 0
+
+
+_EMPTY_CELL = _Cell()
+
+
+def _xml_part(archive, path):
+    member = archive.getinfo(path)
+    if member.file_size > 64 * 1024 * 1024:
+        raise ValueError("工作簿内的 XML 文件过大")
+    data = archive.read(member)
+    if b"<!DOCTYPE" in data.replace(b"\x00", b""):
+        raise ValueError("工作簿包含不支持的 XML 文档类型声明")
+    return ET.fromstring(data)
+
+
+def _xlsx_text(element):
+    parts = element.findall("{*}t") + element.findall("{*}r/{*}t")
+    text = "".join(part.text or "" for part in parts)
+    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda match: chr(int(match[1], 16)), text)
+
+
+def _xlsx_relationships(archive):
+    root = _xml_part(archive, "xl/_rels/workbook.xml.rels")
+    relationships = {}
+    for element in root.findall("{*}Relationship"):
+        if element.get("TargetMode") == "External":
+            continue
+        target = element.attrib["Target"]
+        path = target.lstrip("/") if target.startswith("/") else posixpath.join("xl", target)
+        relationships[element.attrib["Id"]] = (element.attrib["Type"].rsplit("/", 1)[-1], posixpath.normpath(path))
+    return relationships
+
+
+def _date_styles(styles):
+    custom = {int(item.attrib["numFmtId"]): item.attrib["formatCode"]
+              for item in styles.findall("{*}numFmts/{*}numFmt")}
+    built_in = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}
+    result = set()
+    for index, style in enumerate(styles.findall("{*}cellXfs/{*}xf")):
+        number = int(style.get("numFmtId", "0"))
+        # Ignore quoted text, escapes, padding and locale or colour tags.
+        code = re.sub(r'"[^"]*"|\\.|_.|\*.|\[[^\]]*\]', "", custom.get(number, ""))
+        if number in built_in or re.search(r"[ydhsm]", code, re.IGNORECASE):
+            result.add(index)
+    return result
+
+
+def _workbook_parts(archive):
+    workbook = _xml_part(archive, "xl/workbook.xml")
+    relationships = _xlsx_relationships(archive)
+    sheets = {}
+    for sheet in workbook.findall("{*}sheets/{*}sheet"):
+        identifier = next((value for name, value in sheet.attrib.items() if name.endswith("}id")), "")
+        tag, path = relationships.get(identifier, ("", ""))
+        if tag == "worksheet":
+            name = sheet.attrib["name"]
+            if name in sheets:
+                raise ValueError(f"工作表名称重复：{name}")
+            sheets[name] = path
+    strings = []
+    dates = set()
+    for tag, path in relationships.values():
+        if tag == "sharedStrings":
+            strings = [_xlsx_text(item) for item in _xml_part(archive, path).findall("{*}si")]
+        elif tag == "styles":
+            dates = _date_styles(_xml_part(archive, path))
+    properties = workbook.find("{*}workbookPr")
+    epoch1904 = properties is not None and properties.get("date1904") in ("1", "true")
+    return sheets, strings, dates, epoch1904
+
+
+def _sheet_rows(archive, path):
+    root = _xml_part(archive, path)
+    for index, row in enumerate(root.findall("{*}sheetData/{*}row"), 1):
+        number = int(row.get("r", index))
+        cells = {}
+        for cell in row.findall("{*}c"):
+            column = cell.get("r", "").rstrip("0123456789")
+            if column:
+                cells[column] = cell
+        yield number, cells
+
+
+def _read_cell(element, strings):
+    if element is None:
+        return _EMPTY_CELL
+    if element.find("{*}f") is not None:
+        return _Cell("formula")
+    kind = element.get("t", "n")
+    if kind == "inlineStr":
+        inline = element.find("{*}is")
+        return _Cell("str", _xlsx_text(inline)) if inline is not None else _EMPTY_CELL
+    text = element.findtext("{*}v")
+    if not text:
+        return _EMPTY_CELL
+    if kind == "s":
+        index = int(text)
+        if not 0 <= index < len(strings):
+            raise ValueError("工作簿包含无效的共享字符串索引")
+        return _Cell("str", strings[index])
+    return _Cell(kind, text, int(element.get("s", "0")))
+
+
+def _reference(cell, codes):
+    if not cell.kind or (cell.kind == "str" and not cell.text.strip()):
+        return None
+    value = cell.text.strip()
+    if cell.kind not in ("n", "str") or (cell.kind == "str" and not re.fullmatch(r"[+-]?[0-9]+", value)):
+        raise ValueError("参考地类须填写图例中的整数编码")
+    try:
+        number = Decimal(value)
+    except InvalidOperation as error:
+        raise ValueError("参考地类须填写图例中的整数编码") from error
+    if not number.is_finite() or number not in codes:
+        raise ValueError(f"参考地类编码不在任务图例中：{value[:80]}")
+    return int(number)
+
+
+def _annotation(cell, field, date_styles, epoch1904):
+    if cell.kind in ("formula", "e"):
+        raise ValueError(f"{field} 须填写日期或文字，或留空")
+    if field != "image_date" or cell.kind != "n" or cell.style not in date_styles:
+        return cell.text
+    try:
+        days = float(cell.text)
+        epoch = datetime(1904, 1, 1) if epoch1904 else datetime(1899, 12, 30)
+        if not epoch1904 and 0 < days < 60:
+            days += 1
+        date = epoch + timedelta(milliseconds=round(days * 86_400_000))
+    except (ValueError, OverflowError) as error:
+        raise ValueError("image_date 无法转换为日期") from error
+    return date.date().isoformat() if date.time() == time() else date.isoformat()
+
+
+def _issue(sheet, row, point_id, code, message):
+    return {"sheet": sheet, "row": row, "point_id": point_id, "code": code, "message": message}
+
+
+def _check_workbook_identity(archive, sheets, strings, result):
+    name = "说明"
+    if name not in sheets:
+        return [_issue(name, 1, "", "missing_sheet", "找不到原解译工作簿的说明表")]
+    expected = {"job_id（任务 ID）": result["job_id"], "抽样运行 ID": result["run_id"]}
+    issues = []
+    seen = set()
+    for row, cells in _sheet_rows(archive, sheets[name]):
+        field = _read_cell(cells.get("A"), strings).text
+        if field not in expected:
+            continue
+        value = _read_cell(cells.get("B"), strings)
+        if field in seen or value.kind != "str" or value.text != expected[field]:
+            issues.append(_issue(name, row, "", "wrong_workbook", f"{field} 与当前已发布抽样不一致"))
+        seen.add(field)
+    for row, field in enumerate(expected, 2):
+        if field not in seen:
+            issues.append(_issue(name, row, "", "wrong_workbook", f"找不到 {field}"))
+    return issues
+
+
+def _group_refill(archive, path, sheet, group, points, job_id, codes, strings, dates, epoch1904, located, accepted):
+    columns = ("job_id", "point_id", "review_group", "reference_code", "image_date", "notes")
+    required = columns[:4]
+    rows = _sheet_rows(archive, path)
+    number, cells = next(rows, (0, {}))
+    header = {}
+    for column, element in cells.items():
+        name = _read_cell(element, strings).text
+        if name in columns:
+            if name in header:
+                return [_issue(sheet, number, "", "invalid_header", f"列名重复：{name}")]
+            header[name] = column
+    missing = [name for name in required if name not in header]
+    if number != 1 or missing:
+        return [_issue(sheet, 1, "", "invalid_header", f"缺少解译列：{', '.join(missing or required)}")]
+
+    issues = []
+    for number, cells in rows:
+        row = {name: _read_cell(cells.get(header.get(name)), strings) for name in columns}
+        if not any(cell.kind in ("formula", "e") or cell.text.strip() for cell in row.values()):
+            continue
+        point_id = row["point_id"].text
+        point = points.get(point_id)
+        if point_id and point_id in located:
+            issues.append(_issue(sheet, number, point_id, "duplicate_point", "点号重复"))
+            continue
+        if point_id:
+            located.add(point_id)
+        if row["job_id"].kind != "str" or row["job_id"].text != job_id:
+            issues.append(_issue(sheet, number, point_id, "wrong_job", "任务 ID 与当前任务不一致"))
+            continue
+        if point is None or row["point_id"].kind != "str":
+            issues.append(_issue(sheet, number, point_id, "unknown_point", "点号为空或不在当前抽样结果中"))
+            continue
+        if point["review_group"] != group or row["review_group"].text != group:
+            issues.append(_issue(sheet, number, point_id, "wrong_group", "工作表或解译组与已保存的核验计划不一致"))
+            continue
+        try:
+            reference = _reference(row["reference_code"], codes)
+        except ValueError as error:
+            issues.append(_issue(sheet, number, point_id, "invalid_reference", str(error)))
+            continue
+        if reference is None and point["required"]:
+            issues.append(_issue(sheet, number, point_id, "missing_required", "必填点缺少参考地类"))
+            continue
+        try:
+            annotations = {field: _annotation(row[field], field, dates, epoch1904) for field in columns[-2:]}
+        except ValueError as error:
+            issues.append(_issue(sheet, number, point_id, "invalid_annotation", str(error)))
+            continue
+        accepted[point_id] = {"point_id": point_id, "reference_code": reference, **annotations}
+    return issues
+
+
+def read_interpretation(path: Path, result, plan, legend):
+    """Validate the returned workbook against the published points and fixed review plan."""
+    if plan.get("sample_run_id") != result["run_id"]:
+        raise ValueError("核验计划与当前已发布抽样不一致")
+    plan = make_plan(result, plan["parameters"], plan)
+    points = {point["point_id"]: point for point in plan["points"]}
+    codes = {entry["code"] for entry in legend}
+    located = set()
+    accepted = {}
+    try:
+        with ZipFile(path) as archive:
+            sheets, strings, dates, epoch1904 = _workbook_parts(archive)
+            issues = _check_workbook_identity(archive, sheets, strings, result)
+            for group, sheet in GROUPS.items():
+                if sheet not in sheets:
+                    issues.append(_issue(sheet, 1, "", "missing_sheet", "找不到原解译工作表"))
+                    continue
+                issues.extend(_group_refill(archive, sheets[sheet], sheet, group, points, result["job_id"],
+                                            codes, strings, dates, epoch1904, located, accepted))
+    except (BadZipFile, ET.ParseError, KeyError, ValueError, RuntimeError) as error:
+        raise ValueError(f"无法读取 Excel 解译工作簿：{error}") from error
+
+    original_rows = Counter()
+    for point_id, point in points.items():
+        group = point["review_group"]
+        original_rows[group] += 1
+        if point["required"] and point_id not in located:
+            issues.append(_issue(GROUPS[group], original_rows[group] + 1, point_id, "missing_required",
+                                 "必填点整行缺失，所列行号为导出模板中的位置"))
+    if issues:
+        return {"issues": issues}
+
+    records = [accepted.get(point_id, {"point_id": point_id, "reference_code": None, "image_date": "", "notes": ""})
+               for point_id in points]
+    labelled = sum(record["reference_code"] is not None for record in records)
+    return {"issues": [], "interpretation": {
+        "version": 1, "sample_run_id": result["run_id"], "records": records,
+        "labelled": labelled, "mode": "full" if labelled == len(records) else "random",
+    }}

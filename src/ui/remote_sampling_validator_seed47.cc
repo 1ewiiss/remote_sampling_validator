@@ -24,6 +24,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -217,6 +218,32 @@ bool ValidReviewPlan(const QJsonObject& plan, const QJsonObject& result) {
         cells.erase(cell);
     }
     return cells.empty();
+}
+
+
+bool ValidInterpretation(const QJsonObject& value, const QJsonObject& plan, const QJsonArray& codes) {
+    const QJsonArray points = plan.value("points").toArray();
+    const QJsonArray records = value.value("records").toArray();
+    if (value.value("version").toInt() != 1 || points.isEmpty() || records.size() != points.size()
+        || value.value("sample_run_id") != plan.value("sample_run_id")) {
+        return false;
+    }
+    int labelled = 0;
+    for (int i = 0; i < records.size(); ++i) {
+        const QJsonObject record = records.at(i).toObject();
+        const QJsonObject point = points.at(i).toObject();
+        const QJsonValue reference = record.value("reference_code");
+        if (record.value("point_id") != point.value("point_id")
+            || !record.value("image_date").isString() || !record.value("notes").isString()
+            || (reference.isNull() ? point.value("required").toBool() : !codes.contains(reference))) {
+            return false;
+        }
+        if (!reference.isNull()) {
+            ++labelled;
+        }
+    }
+    const QString mode = labelled == points.size() ? "full" : "random";
+    return value.value("labelled").toInt(-1) == labelled && value.value("mode").toString() == mode;
 }
 
 bool SaveReviewPackage(const QString& source, const QString& target, QString* error) {
@@ -511,9 +538,14 @@ public:
         export_->setObjectName("seed47_export_review");
         export_->setEnabled(false);
         export_->setToolTip(tr("使用已发布样点和当前核验设置，导出 KML 与解译工作簿。"));
+        import_ = new QPushButton(tr("导入解译 Excel…"), this);
+        import_->setObjectName("seed47_import_review");
+        import_->setEnabled(false);
+        import_->setToolTip(tr("校验已填写的解译工作簿，并将通过的回填写入当前工程。"));
         controls->addWidget(start_);
         controls->addWidget(cancel_);
         controls->addWidget(export_);
+        controls->addWidget(import_);
         controls->addStretch();
         layout->addLayout(controls);
 
@@ -551,15 +583,16 @@ public:
         layout->addWidget(review_summary_);
 
         connect(export_, &QPushButton::clicked, this, [this] { ExportReview(); });
-        connect(&export_process_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+        connect(import_, &QPushButton::clicked, this, [this] { ImportReview(); });
+        connect(&review_process_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus status) {
-                FinishExport(code == 0 && status == QProcess::NormalExit,
-                    QString::fromUtf8(export_process_.readAllStandardError()).trimmed());
+                FinishReviewJob(code == 0 && status == QProcess::NormalExit,
+                    QString::fromUtf8(review_process_.readAllStandardError()).trimmed());
             });
-        connect(&export_process_, &QProcess::errorOccurred, this,
+        connect(&review_process_, &QProcess::errorOccurred, this,
             [this](QProcess::ProcessError error) {
                 if (error == QProcess::FailedToStart) {
-                    FinishExport(false, export_process_.errorString());
+                    FinishReviewJob(false, review_process_.errorString());
                 }
             });
         connect(start_, &QPushButton::clicked, this, [this] { Start(); });
@@ -576,7 +609,7 @@ public:
         connect(mode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { NotifyChanged(); });
     }
 
-    ~Seed47Page() override { StopExport(); }
+    ~Seed47Page() override { StopReviewJob(); }
 
     QJsonObject Capture(bool fingerprint) {
         const QJsonObject form = ReadForm();
@@ -607,7 +640,7 @@ public:
 
     QStringList Restore(const QJsonObject& state) {
         const QScopedValueRollback<bool> restoring(restoring_, true);
-        StopExport();
+        StopReviewJob();
         if (owns_run_) {
             owns_run_ = false;
             process_->Cancel();
@@ -851,9 +884,11 @@ private:
 
     void RefreshButtons() {
         const bool running = process_ != nullptr && process_->IsRunning();
-        start_->setEnabled(process_ != nullptr && !running && !active_export_);
+        const bool available = !running && !active_review_;
+        start_->setEnabled(process_ != nullptr && available);
         cancel_->setEnabled(running && owns_run_);
-        export_->setEnabled(!running && !active_export_ && state_.contains("published_result"));
+        export_->setEnabled(available && state_.contains("published_result"));
+        import_->setEnabled(available && state_.value("review").toObject().contains("plan"));
     }
 
     void SetStatus(const QString& message, UiTheme::FeedbackState state = UiTheme::FeedbackState::kNone) {
@@ -989,7 +1024,8 @@ private:
 
 
     void RefreshReviewSummary() {
-        const QJsonObject plan = state_.value("review").toObject().value("plan").toObject();
+        const QJsonObject review = state_.value("review").toObject();
+        const QJsonObject plan = review.value("plan").toObject();
         if (plan.isEmpty()) {
             review_summary_->hide();
             return;
@@ -1001,22 +1037,31 @@ private:
             counts[cell.value("review_group").toString()] += cell.value("m").toInt();
             required += cell.value("k").toInt();
         }
-        review_summary_->setText(tr("解译包：低风险 %1 点，中风险 %2 点，高风险 %3 点，必填 %4 点")
-            .arg(counts.value("low")).arg(counts.value("medium")).arg(counts.value("high")).arg(required));
+        QString summary = tr("解译包：低风险 %1 点，中风险 %2 点，高风险 %3 点，必填 %4 点")
+            .arg(counts.value("low")).arg(counts.value("medium")).arg(counts.value("high")).arg(required);
+        const QJsonObject interpretation = review.value("interpretation").toObject();
+        if (!interpretation.isEmpty()) {
+            summary += tr("\n已回填 %1/%2 点（%3）").arg(interpretation.value("labelled").toInt())
+                .arg(plan.value("points").toArray().size())
+                .arg(interpretation.value("mode").toString() == "full" ? tr("全量") : tr("固定核验名单"));
+        }
+        review_summary_->setText(summary);
         review_summary_->show();
     }
 
-    struct ReviewExport {
+    enum class ReviewOperation { Export, Import };
+
+    struct ReviewJob {
         QTemporaryDir directory{QDir::temp().filePath("seed47-review-XXXXXX")};
-        QString target;
+        ReviewOperation operation = ReviewOperation::Export;
+        QString path;
         QString run_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QJsonObject parameters;
     };
 
     void ExportReview() {
-        const QJsonObject result = state_.value("published_result").toObject();
         QJsonObject parameters;
-        if (result.isEmpty() || active_export_ || !ReadReviewParameters(&parameters)) {
+        if (!export_->isEnabled() || !ReadReviewParameters(&parameters)) {
             return;
         }
         const QJsonObject review = state_.value("review").toObject();
@@ -1034,68 +1079,94 @@ private:
             SetStatus(tr("解译包文件名须以 .zip 结尾。"), UiTheme::FeedbackState::kError);
             return;
         }
+        StartReviewJob(ReviewOperation::Export, target, parameters);
+    }
 
+    void ImportReview() {
+        if (!import_->isEnabled()) {
+            return;
+        }
+        const QJsonObject review = state_.value("review").toObject();
+        const QString path = QFileDialog::getOpenFileName(this, tr("打开回填后的解译工作簿"),
+            review.value("last_import_path").toString(review.value("last_export_path").toString()),
+            tr("Excel 工作簿 (*.xlsx)"));
+        if (!path.isEmpty()) {
+            StartReviewJob(ReviewOperation::Import, path, {});
+        }
+    }
+
+    void StartReviewJob(ReviewOperation operation, const QString& path, const QJsonObject& parameters) {
         const QString worker = RuntimePath("SEED47_WORKER", "python/seed47/worker.py");
         if (!QFileInfo(worker).isFile()) {
             SetStatus(tr("找不到 Seed 47 worker：%1").arg(QDir::toNativeSeparators(worker)),
                 UiTheme::FeedbackState::kError);
             return;
         }
-        auto job = std::make_unique<ReviewExport>();
+        auto job = std::make_unique<ReviewJob>();
         if (!job->directory.isValid()) {
-            SetStatus(tr("无法创建 Seed 47 解译包的临时目录：%1").arg(job->directory.errorString()),
+            SetStatus(tr("无法创建 Seed 47 解译临时目录：%1").arg(job->directory.errorString()),
                 UiTheme::FeedbackState::kError);
             return;
         }
-        job->target = target;
+        job->operation = operation;
+        job->path = path;
         job->parameters = parameters;
+        const bool importing = operation == ReviewOperation::Import;
         const QDir directory(job->directory.path());
+        const QJsonObject result = state_.value("published_result").toObject();
+        const QJsonObject review = state_.value("review").toObject();
         const QJsonObject sampling = PublishedRun(state_).value("request").toObject();
-        const QJsonObject request{
-            {"protocol_version", 1}, {"operation", "export_review"}, {"job_id", result.value("job_id")},
-            {"run_id", job->run_id}, {"output_dir", directory.filePath("output")},
-            {"sample_result", result}, {"review_parameters", parameters},
-            {"year", sampling.value("year")}, {"legend", sampling.value("legend")},
-            {"saved_plan", review.value("plan").toObject()},
+        QJsonObject request{
+            {"protocol_version", 1}, {"operation", importing ? "import_review" : "export_review"},
+            {"job_id", result.value("job_id")}, {"run_id", job->run_id},
+            {"output_dir", directory.filePath("output")}, {"sample_result", result},
+            {"saved_plan", review.value("plan").toObject()}, {"legend", sampling.value("legend")},
         };
+        if (importing) {
+            request.insert("workbook_path", QFileInfo(path).absoluteFilePath());
+        } else {
+            request.insert("review_parameters", parameters);
+            request.insert("year", sampling.value("year"));
+        }
         QSaveFile request_file(directory.filePath("request.json"));
         const QByteArray bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
         if (!request_file.open(QIODevice::WriteOnly) || request_file.write(bytes) != bytes.size()
             || !request_file.commit()) {
-            SetStatus(tr("无法保存解译导出请求：%1").arg(request_file.errorString()),
-                UiTheme::FeedbackState::kError);
+            SetStatus(tr("无法保存解译请求：%1").arg(request_file.errorString()), UiTheme::FeedbackState::kError);
             return;
         }
 
-        active_export_ = std::move(job);
+        active_review_ = std::move(job);
         RefreshButtons();
-        SetStatus(tr("正在生成 Seed 47 解译包…"));
+        SetStatus(importing ? tr("正在校验 Seed 47 解译工作簿…") : tr("正在生成 Seed 47 解译包…"));
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert("PYTHONIOENCODING", "utf-8");
-        export_process_.setProcessEnvironment(environment);
-        export_process_.setWorkingDirectory(directory.path());
-        export_process_.start(RuntimePath("SEED47_PYTHON", "out/seed47-python310/python.exe"),
+        review_process_.setProcessEnvironment(environment);
+        review_process_.setWorkingDirectory(directory.path());
+        review_process_.start(RuntimePath("SEED47_PYTHON", "out/seed47-python310/python.exe"),
             {"-B", "-u", worker, "--request", request_file.fileName()});
     }
 
-    void StopExport() {
+    void StopReviewJob() {
         // Keep the temporary directory alive until the worker releases its files.
-        auto stopped = std::move(active_export_);
-        if (export_process_.state() != QProcess::NotRunning) {
-            export_process_.kill();
-            export_process_.waitForFinished();
+        auto stopped = std::move(active_review_);
+        if (review_process_.state() != QProcess::NotRunning) {
+            review_process_.kill();
+            review_process_.waitForFinished();
         }
     }
 
-    void FinishExport(bool completed, const QString& diagnostic) {
-        auto job = std::move(active_export_);
+    void FinishReviewJob(bool completed, const QString& diagnostic) {
+        auto job = std::move(active_review_);
         if (!job) {
             return;
         }
         RefreshButtons();
+        const bool importing = job->operation == ReviewOperation::Import;
         if (!completed) {
-            const QString message = diagnostic.isEmpty() ? tr("解译导出进程异常退出。") : diagnostic;
-            SetStatus(tr("解译包导出失败：%1").arg(message), UiTheme::FeedbackState::kError);
+            const QString message = diagnostic.isEmpty() ? tr("解译进程异常退出。") : diagnostic;
+            SetStatus(importing ? tr("Excel 回填失败：%1").arg(message) : tr("解译包导出失败：%1").arg(message),
+                UiTheme::FeedbackState::kError);
             return;
         }
 
@@ -1106,31 +1177,94 @@ private:
             response = QJsonDocument::fromJson(result_file.readAll()).object();
         }
         const QJsonObject published = state_.value("published_result").toObject();
-        const QJsonObject plan = response.value("review_plan").toObject();
-        const QJsonObject previous = state_.value("review").toObject().value("plan").toObject();
         if (response.value("protocol_version").toInt() != 1 || response.value("run_id").toString() != job->run_id
-            || response.value("job_id") != published.value("job_id")
-            || response.value("package").toString() != "sample_package.zip"
-            || plan.value("parameters").toObject() != job->parameters || !ValidReviewPlan(plan, published)
-            || (previous.value("parameters").toObject() == job->parameters && previous != plan)) {
+            || response.value("job_id") != published.value("job_id")) {
+            SetStatus(tr("Seed 47 解译结果与当前任务不一致。"), UiTheme::FeedbackState::kError);
+            return;
+        }
+        if (importing) {
+            FinishImport(*job, response);
+        } else {
+            FinishExport(*job, response, published, output);
+        }
+    }
+
+    void FinishExport(const ReviewJob& job, const QJsonObject& response, const QJsonObject& published,
+        const QDir& output) {
+        const QJsonObject plan = response.value("review_plan").toObject();
+        QJsonObject review = state_.value("review").toObject();
+        const QJsonObject previous = review.value("plan").toObject();
+        if (response.value("package").toString() != "sample_package.zip"
+            || plan.value("parameters").toObject() != job.parameters || !ValidReviewPlan(plan, published)
+            || (previous.value("parameters").toObject() == job.parameters && previous != plan)) {
             SetStatus(tr("Seed 47 解译包与当前任务或核验名单不一致。"), UiTheme::FeedbackState::kError);
             return;
         }
         QString error;
-        if (!SaveReviewPackage(output.filePath("sample_package.zip"), job->target, &error)) {
+        if (!SaveReviewPackage(output.filePath("sample_package.zip"), job.path, &error)) {
             SetStatus(error, UiTheme::FeedbackState::kError);
             return;
         }
-
-        state_.insert("review", QJsonObject{{"status", "exported"}, {"plan", plan},
-            {"last_export_path", job->target}, {"exported_at", NowUtc()}});
         if (previous != plan) {
+            review = QJsonObject{{"status", "exported"}, {"plan", plan}};
             state_.insert("report", QJsonObject{{"status", "not_started"}});
         }
+        review.insert("last_export_path", job.path);
+        review.insert("exported_at", NowUtc());
+        state_.insert("review", review);
+        RefreshReviewSummary();
+        RefreshButtons();
+        NotifyChanged();
+        SetStatus(tr("解译包已导出：%1").arg(QDir::toNativeSeparators(job.path)), UiTheme::FeedbackState::kSuccess);
+    }
+
+    void ShowImportIssues(const QJsonArray& issues) {
+        QStringList details;
+        for (const QJsonValue& value : issues) {
+            const QJsonObject issue = value.toObject();
+            const QString sheet = issue.value("sheet").toString();
+            const int row = issue.value("row").toInt();
+            const QString point = issue.value("point_id").toString();
+            const QString message = issue.value("message").toString();
+            details.append(point.isEmpty() ? tr("「%1」第 %2 行：%3").arg(sheet).arg(row).arg(message)
+                : tr("「%1」第 %2 行，点 %3：%4").arg(sheet).arg(row).arg(point, message));
+        }
+        const QString heading = tr("Excel 回填有 %1 处错误，修正后可重新导入。").arg(details.size());
+        SetStatus(heading + "\n" + details.join('\n'), UiTheme::FeedbackState::kError);
+        QMessageBox dialog(QMessageBox::Warning, tr("Excel 回填未通过"), heading + "\n\n" + details.first(),
+            QMessageBox::Ok, this);
+        dialog.setTextFormat(Qt::PlainText);
+        dialog.setDetailedText(details.join('\n'));
+        dialog.exec();
+    }
+
+    void FinishImport(const ReviewJob& job, const QJsonObject& response) {
+        const QJsonValue validation = response.value("issues");
+        const QJsonArray issues = validation.toArray();
+        if (!issues.isEmpty()) {
+            ShowImportIssues(issues);
+            return;
+        }
+        QJsonObject review = state_.value("review").toObject();
+        const QJsonObject interpretation = response.value("interpretation").toObject();
+        const QJsonArray codes = PublishedRun(state_).value("request").toObject().value("legend_codes").toArray();
+        if (!validation.isArray() || !ValidInterpretation(interpretation, review.value("plan").toObject(), codes)) {
+            SetStatus(tr("Excel 回填结果与已发布样点或核验计划不一致。"), UiTheme::FeedbackState::kError);
+            return;
+        }
+        if (review.value("interpretation").toObject() != interpretation) {
+            state_.insert("report", QJsonObject{{"status", "not_started"}});
+        }
+        review.insert("status", "interpreted");
+        review.insert("interpretation", interpretation);
+        review.insert("last_import_path", job.path);
+        review.insert("imported_at", NowUtc());
+        state_.insert("review", review);
         RefreshReviewSummary();
         NotifyChanged();
-        SetStatus(tr("解译包已导出：%1").arg(QDir::toNativeSeparators(job->target)), UiTheme::FeedbackState::kSuccess);
+        SetStatus(tr("Excel 回填校验通过。请保存工程以保留本次回填。"), UiTheme::FeedbackState::kSuccess);
     }
+
 
     void Start() {
         QJsonObject request;
@@ -1216,12 +1350,13 @@ private:
     QPushButton* start_ = nullptr;
     QPushButton* cancel_ = nullptr;
     QPushButton* export_ = nullptr;
+    QPushButton* import_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QLabel* status_ = nullptr;
     QLabel* summary_ = nullptr;
     QLabel* review_summary_ = nullptr;
-    QProcess export_process_;
-    std::unique_ptr<ReviewExport> active_export_;
+    QProcess review_process_;
+    std::unique_ptr<ReviewJob> active_review_;
 };
 
 }  // namespace
@@ -1326,7 +1461,9 @@ QString ValidateSeed47Project(const QJsonValue& value) {
 
     const QJsonValue published = state.value("published_result");
     const QJsonObject review = state.value("review").toObject();
-    const bool has_review = review.contains("plan") || review.value("status").toString() == "exported";
+    const QString review_status = review.value("status").toString();
+    const bool has_interpretation = review.contains("interpretation") || review_status == "interpreted";
+    const bool has_review = has_interpretation || review.contains("plan") || review_status == "exported";
     if (last_success.isEmpty() && published.isUndefined() && !has_review) {
         return {};
     }
@@ -1335,8 +1472,14 @@ QString ValidateSeed47Project(const QJsonValue& value) {
         || !ValidPublishedResult(result, PublishedRun(state))) {
         return QObject::tr("Seed 47 工程已发布成果的模型、网格、样点、原抽样层或运行标识无效。");
     }
-    if (has_review && !ValidReviewPlan(review.value("plan").toObject(), result)) {
+    const QJsonObject plan = review.value("plan").toObject();
+    if (has_review && !ValidReviewPlan(plan, result)) {
         return QObject::tr("Seed 47 工程的核验名单与已发布样点不一致。");
+    }
+    const QJsonArray codes = PublishedRun(state).value("request").toObject().value("legend_codes").toArray();
+    if (has_interpretation && (review_status != "interpreted"
+        || !ValidInterpretation(review.value("interpretation").toObject(), plan, codes))) {
+        return QObject::tr("Seed 47 工程的 Excel 回填与已保存的核验计划或图例不一致。");
     }
     return {};
 }

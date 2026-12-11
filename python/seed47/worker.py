@@ -1,4 +1,4 @@
-"""Seed 47 worker for model checks, local sampling and review-package export.
+"""Seed 47 worker for model checks, local sampling and interpretation workbooks.
 
 For check_models and sample_local, model_dir is the absolute path to the
 extracted Seed47_Model_Handoff directory containing manifest.json.
@@ -24,6 +24,7 @@ SMOKE_TEST = "smoke_test"
 CHECK_MODELS = "check_models"
 SAMPLE_LOCAL = "sample_local"
 EXPORT_REVIEW = "export_review"
+IMPORT_REVIEW = "import_review"
 RESULT_NAME = "result.json"
 MODEL_PACKAGES = ("numpy", "scipy", "scikit-learn", "joblib", "torch")
 WEIGHT_SUFFIXES = (".joblib", ".pt")
@@ -48,7 +49,7 @@ def read_request(path):
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise ValueError(f"protocol_version must be the integer {PROTOCOL_VERSION}")
     operation = request.get("operation")
-    operations = (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL, EXPORT_REVIEW)
+    operations = (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL, EXPORT_REVIEW, IMPORT_REVIEW)
     if operation not in operations:
         raise ValueError(f"operation must be one of {operations}")
 
@@ -71,14 +72,23 @@ def read_request(path):
         seed = request.get("seed")
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError("seed must be an integer in [0, 2**64 - 1]")
-    if operation == EXPORT_REVIEW:
-        for field in ("sample_result", "review_parameters", "saved_plan"):
+    if operation in (EXPORT_REVIEW, IMPORT_REVIEW):
+        for field in ("sample_result", "saved_plan"):
             if not isinstance(request.get(field), dict):
                 raise ValueError(f"{field} must be an object")
         if request["sample_result"].get("job_id") != request["job_id"]:
             raise ValueError("sample result belongs to another job")
-        if type(request.get("year")) is not int or not isinstance(request.get("legend"), list):
-            raise ValueError("review export needs the sampling year and legend")
+        if not isinstance(request.get("legend"), list):
+            raise ValueError("review needs the sampling legend")
+    if operation == EXPORT_REVIEW:
+        if type(request.get("year")) is not int or not isinstance(request.get("review_parameters"), dict):
+            raise ValueError("review export needs the sampling year and review parameters")
+    if operation == IMPORT_REVIEW:
+        workbook = request.get("workbook_path")
+        if not isinstance(workbook, str) or "\0" in workbook or not Path(workbook).is_absolute():
+            raise ValueError("review import needs an absolute Excel workbook path")
+        if Path(workbook).suffix.lower() != ".xlsx" or not request["saved_plan"]:
+            raise ValueError("review import needs an XLSX workbook and the saved review plan")
     return request
 
 
@@ -257,6 +267,8 @@ def operation_error_code(error, operation):
         return "dependency_error"
     if operation == EXPORT_REVIEW:
         return "review_export_failed"
+    if operation == IMPORT_REVIEW:
+        return "review_import_failed"
     if isinstance(error, FileNotFoundError) and error.filename:
         if Path(error.filename).suffix in WEIGHT_SUFFIXES:
             return "missing_weights"
@@ -284,14 +296,18 @@ def main():
         try:
             if operation == CHECK_MODELS:
                 operation_result = check_frozen_models(Path(request["model_dir"]))
-            elif operation == EXPORT_REVIEW:
+            elif operation in (EXPORT_REVIEW, IMPORT_REVIEW):
                 if __package__:
                     from . import review
                 else:
                     import review
 
-                plan = review.make_plan(request["sample_result"], request["review_parameters"], request["saved_plan"])
-                operation_result = {"review_plan": plan, "package": review.PACKAGE_NAME}
+                if operation == EXPORT_REVIEW:
+                    plan = review.make_plan(request["sample_result"], request["review_parameters"], request["saved_plan"])
+                    operation_result = {"review_plan": plan, "package": review.PACKAGE_NAME}
+                else:
+                    operation_result = review.read_interpretation(Path(request["workbook_path"]),
+                        request["sample_result"], request["saved_plan"], request["legend"])
             else:
                 operation_result = sample_local(request)
             result = {**run, **operation_result}
