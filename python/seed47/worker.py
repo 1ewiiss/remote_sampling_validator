@@ -1,14 +1,31 @@
-"""Seed 47 process entry point with a deterministic offline smoke test."""
+"""Seed 47 process entry point for the smoke test and offline model check.
+
+For check_models, set model_dir in the request to the absolute path of the
+extracted Seed47_Model_Handoff directory containing manifest.json.
+"""
 
 import argparse
+from contextlib import redirect_stdout
+from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
+import platform
+import runpy
 import sys
 
 
 PROTOCOL_VERSION = 1
-OPERATION = "smoke_test"
+SMOKE_TEST = "smoke_test"
+CHECK_MODELS = "check_models"
 RESULT_NAME = "result.json"
+MODEL_PACKAGES = ("numpy", "scipy", "scikit-learn", "joblib", "torch")
+WEIGHT_SUFFIXES = (".joblib", ".pt")
+
+
+class ModelCheckError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 def read_request(path):
@@ -19,18 +36,25 @@ def read_request(path):
     version = request.get("protocol_version")
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise ValueError(f"protocol_version must be the integer {PROTOCOL_VERSION}")
-    if request.get("operation") != OPERATION:
-        raise ValueError(f"operation must be {OPERATION!r}")
+    operation = request.get("operation")
+    if operation not in (SMOKE_TEST, CHECK_MODELS):
+        raise ValueError(f"operation must be {SMOKE_TEST!r} or {CHECK_MODELS!r}")
 
     for field in ("job_id", "run_id", "output_dir"):
         value = request.get(field)
         if not isinstance(value, str) or not value.strip() or "\0" in value:
             raise ValueError(f"{field} must be a non-empty string without NUL")
+    if operation == CHECK_MODELS:
+        model_dir = request.get("model_dir")
+        if not isinstance(model_dir, str) or "\0" in model_dir or not Path(model_dir).is_absolute():
+            raise ValueError("model_dir must be an absolute path to the extracted handoff")
     return request
 
 
-def emit_progress(run, stage, status, percent):
+def emit_progress(run, stage, status, percent, *, error_code=None):
     event = {**run, "stage": stage, "status": status, "percent": percent}
+    if error_code is not None:
+        event["error_code"] = error_code
     print(json.dumps(event), flush=True)
 
 
@@ -61,6 +85,100 @@ def smoke_test_result(run):
     }
 
 
+def read_model_manifest(model_dir):
+    manifest_path = model_dir / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        checkpoint = manifest["seed47_checkpoint"]
+        training = (checkpoint["seed"], checkpoint["training_episodes"])
+        if manifest["schema_version"] != 1 or training != (47, 30400):
+            raise ValueError("expected the Seed 47 manifest for checkpoint 30400")
+        expected = manifest["environment"]
+        versions = {name: expected["source_packages"][name] for name in MODEL_PACKAGES}
+        identity = {
+            "b_model_id": manifest["b_model_id"],
+            "seed47_checkpoint": {
+                "seed": checkpoint["seed"],
+                "training_episodes": checkpoint["training_episodes"],
+                "sha256": checkpoint["sha256"],
+            },
+        }
+        package_files = (Path(entry["path"]) for entry in manifest["files"])
+        weight_paths = [path for path in package_files if path.suffix in WEIGHT_SUFFIXES]
+        expected_runtime = {
+            "python": expected["python"],
+            "platform": expected["platform"],
+            "architecture": expected["architecture"],
+            "packages": versions,
+        }
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ModelCheckError("model_package_error", f"{manifest_path}: {error}") from error
+
+    for relative_path in weight_paths:
+        weight = model_dir / relative_path
+        if not weight.is_file():
+            raise ModelCheckError("missing_weights", f"missing model weight: {weight}")
+
+    return identity, expected_runtime
+
+
+def check_model_environment(expected):
+    try:
+        packages = {name: version(name) for name in MODEL_PACKAGES}
+    except PackageNotFoundError as error:
+        raise ModelCheckError(
+            "dependency_error", f"missing Python package: {error.name}"
+        ) from error
+
+    runtime = {
+        "python": platform.python_version(),
+        "platform": platform.system(),
+        "architecture": platform.machine(),
+    }
+    for name, actual in (*runtime.items(), *packages.items()):
+        required = expected[name] if name in runtime else expected["packages"][name]
+        if actual != required:
+            raise ModelCheckError(
+                "dependency_error", f"{name}: expected {required}, found {actual}"
+            )
+    return {**runtime, "packages": packages}
+
+
+def check_frozen_models(model_dir):
+    identity, expected_runtime = read_model_manifest(model_dir)
+    entry_path = model_dir / "model_inference.py"
+    if not entry_path.is_file():
+        raise ModelCheckError("model_package_error", f"missing model entry point: {entry_path}")
+    runtime = check_model_environment(expected_runtime)
+
+    # Use the package's own entry point and keep its diagnostic prints off stdout.
+    sys.path.insert(0, str(model_dir))
+    try:
+        with redirect_stdout(sys.stderr):
+            inference = runpy.run_path(str(entry_path))
+            metadata_path = inference["B_DIRECTORY"] / "metadata.json"
+            b_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if b_metadata["model_id"] != identity["b_model_id"]:
+                raise ValueError("B model ID does not match the handoff manifest")
+            if inference["CHECKPOINT_SHA256"] != identity["seed47_checkpoint"]["sha256"]:
+                raise ValueError("Seed 47 checkpoint SHA-256 does not match the handoff manifest")
+            inference["self_check"]()
+    except ImportError as error:
+        raise ModelCheckError("dependency_error", str(error)) from error
+    except Exception as error:
+        error_code = "model_check_failed"
+        if isinstance(error, FileNotFoundError) and error.filename:
+            if Path(error.filename).suffix in WEIGHT_SUFFIXES:
+                error_code = "missing_weights"
+        if getattr(error, "winerror", None) in (126, 127, 193, 1114):
+            error_code = "dependency_error"
+        raise ModelCheckError(error_code, str(error)) from error
+    finally:
+        sys.path.remove(str(model_dir))
+
+    return {"models": identity, "environment": runtime}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--request", type=Path, required=True)
@@ -74,7 +192,16 @@ def main():
 
     run = {field: request[field] for field in ("protocol_version", "job_id", "run_id")}
     emit_progress(run, "prepare", "running", 0)
-    result = smoke_test_result(run)
+    if request["operation"] == SMOKE_TEST:
+        result = smoke_test_result(run)
+    else:
+        emit_progress(run, CHECK_MODELS, "running", 25)
+        try:
+            result = {**run, **check_frozen_models(Path(request["model_dir"]))}
+        except ModelCheckError as error:
+            print(f"{CHECK_MODELS} [{error.code}]: {error}", file=sys.stderr)
+            emit_progress(run, CHECK_MODELS, "failed", 25, error_code=error.code)
+            return 1
 
     emit_progress(run, "write_result", "running", 50)
     try:
@@ -94,5 +221,6 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     raise SystemExit(main())
