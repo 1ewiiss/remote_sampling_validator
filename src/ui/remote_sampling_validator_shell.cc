@@ -18,6 +18,7 @@
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSplitter>
+#include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QTabWidget>
 #include <QtWidgets/QToolBar>
@@ -565,9 +566,16 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	main_splitter_->setAccessibleName(
 		tr("地图与任务工作区分隔器"));
 
-	map_canvas_ = new MapCanvas(main_splitter_);
+	auto* map_stack = new QStackedWidget(main_splitter_);
+	map_stack->setObjectName("map_workspace");
+	main_splitter_->addWidget(map_stack);
+	map_canvas_ = new MapCanvas(map_stack);
 	map_canvas_->setObjectName("map_canvas");
-	main_splitter_->addWidget(map_canvas_);
+	map_stack->addWidget(map_canvas_);
+	auto* seed47_map = new MapCanvas(map_stack);
+	seed47_map->setObjectName("seed47_map_canvas");
+	seed47_map->setAccessibleName(tr("Seed 47 评估地图"));
+	map_stack->addWidget(seed47_map);
 	map_canvas_->setAccessibleName(tr("地图工作区"));
 	map_canvas_->SetSampleSelectedCallback(
 		[this](int sample_index) {
@@ -575,49 +583,19 @@ void RemoteSamplingValidator::CreateCentralArea() {
 				sample_index);
 		});
 
-	connect(
-		zoom_in_action_,
-		&QAction::triggered,
-		map_canvas_,
-		&MapCanvas::ZoomIn);
-
-	connect(
-		zoom_out_action_,
-		&QAction::triggered,
-		map_canvas_,
-		&MapCanvas::ZoomOut);
-
-	connect(
-		pan_action_,
-		&QAction::toggled,
-		map_canvas_,
-		&MapCanvas::SetPanEnabled);
-
-	connect(
-		fit_classification_action_,
-		&QAction::triggered,
-		this,
-		[this]() {
-			if (map_canvas_ == nullptr) {
-				return;
-			}
-
-			map_canvas_->FitToLayer(
-				MapLayerType::kClassificationMap);
-		});
-
-	connect(
-		fit_study_area_action_,
-		&QAction::triggered,
-		this,
-		[this]() {
-			if (map_canvas_ == nullptr) {
-				return;
-			}
-
-			map_canvas_->FitToLayer(
-				MapLayerType::kStudyArea);
-		});
+	const auto active_map = [map_stack] {
+		return static_cast<MapCanvas*>(map_stack->currentWidget());
+	};
+	connect(zoom_in_action_, &QAction::triggered, map_stack,
+		[active_map] { active_map()->ZoomIn(); });
+	connect(zoom_out_action_, &QAction::triggered, map_stack,
+		[active_map] { active_map()->ZoomOut(); });
+	connect(pan_action_, &QAction::toggled, map_canvas_, &MapCanvas::SetPanEnabled);
+	connect(pan_action_, &QAction::toggled, seed47_map, &MapCanvas::SetPanEnabled);
+	connect(fit_classification_action_, &QAction::triggered, map_stack,
+		[active_map] { active_map()->FitToLayer(MapLayerType::kClassificationMap); });
+	connect(fit_study_area_action_, &QAction::triggered, map_stack,
+		[active_map] { active_map()->FitToLayer(MapLayerType::kStudyArea); });
 
 	task_tab_widget_ = new QTabWidget();
 	task_tab_widget_->setObjectName("task_tab_widget");
@@ -630,7 +608,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	task_tab_bar->setExpanding(false);
 	task_tab_bar->setMovable(false);
 	task_tab_bar->setUsesScrollButtons(true);
-	task_tab_bar->setElideMode(Qt::ElideRight);
+	task_tab_bar->setElideMode(Qt::ElideNone);
 	task_tab_bar->setFocusPolicy(Qt::StrongFocus);
 	task_tab_bar->setAccessibleName(tr("任务步骤"));
 
@@ -1026,6 +1004,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	CreateSampleConfirmationPage();
 	CreateAccuracyEvaluationPage();
 	CreateBatchProcessingPage();
+	const int seed47_index = CreateSeed47Page(seed47_map);
 
 	RefreshTaskHomePage();
 
@@ -1036,6 +1015,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		tr("样本确认：填写真实类别和质量信息"),
 		tr("精度评价：计算并导出精度结果"),
 		tr("批处理：执行多个研究区的批量任务"),
+		tr("Seed 47 评估：运行本地抽样并查看地图样点"),
 	};
 
 	for (int index = 0;
@@ -1105,14 +1085,14 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		task_tab_widget_,
 		&QTabWidget::currentChanged,
 		this,
-		[this](int index) {
-			if (is_restoring_state_) {
+		[this, map_stack, seed47_map, seed47_index](int index) {
+			const bool is_seed47 = index == seed47_index;
+			map_stack->setCurrentWidget(is_seed47 ? seed47_map : map_canvas_);
+			if (is_seed47 || is_restoring_state_ || task_state_.current_page_index == index) {
 				return;
 			}
 
-			task_state_.current_page_index =
-				index;
-
+			task_state_.current_page_index = index;
 			MarkDirty();
 		});
 

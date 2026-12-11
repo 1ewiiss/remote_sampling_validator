@@ -229,6 +229,7 @@
     <ClCompile Include="src\ui\remote_sampling_validator_sample_review.cc" />
     <ClCompile Include="src\ui\remote_sampling_validator_sampling.cc" />
     <ClCompile Include="src\ui\remote_sampling_validator_shell.cc" />
+    <ClCompile Include="src\ui\remote_sampling_validator_seed47.cc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Condition="Exists('$(QtMsBuild)\qt.targets')">

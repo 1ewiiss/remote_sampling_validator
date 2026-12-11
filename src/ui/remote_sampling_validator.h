@@ -356,6 +356,7 @@ private:
 	 * @brief Creates and connects the central area user-interface elements.
 	 */
 	void CreateCentralArea();
+	int CreateSeed47Page(MapCanvas* map);
 	/**
 	 * @brief Creates and connects the dock widgets user-interface elements.
 	 */
