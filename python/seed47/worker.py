@@ -1,4 +1,4 @@
-"""Seed 47 worker for model checks, local sampling and interpretation workbooks.
+"""Seed 47 worker for model checks, local sampling, interpretation and accuracy reports.
 
 For check_models and sample_local, model_dir is the absolute path to the
 extracted Seed47_Model_Handoff directory containing manifest.json.
@@ -25,6 +25,7 @@ CHECK_MODELS = "check_models"
 SAMPLE_LOCAL = "sample_local"
 EXPORT_REVIEW = "export_review"
 IMPORT_REVIEW = "import_review"
+GENERATE_ACCURACY = "generate_accuracy"
 RESULT_NAME = "result.json"
 MODEL_PACKAGES = ("numpy", "scipy", "scikit-learn", "joblib", "torch")
 WEIGHT_SUFFIXES = (".joblib", ".pt")
@@ -49,7 +50,7 @@ def read_request(path):
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise ValueError(f"protocol_version must be the integer {PROTOCOL_VERSION}")
     operation = request.get("operation")
-    operations = (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL, EXPORT_REVIEW, IMPORT_REVIEW)
+    operations = (SMOKE_TEST, CHECK_MODELS, SAMPLE_LOCAL, EXPORT_REVIEW, IMPORT_REVIEW, GENERATE_ACCURACY)
     if operation not in operations:
         raise ValueError(f"operation must be one of {operations}")
 
@@ -72,7 +73,7 @@ def read_request(path):
         seed = request.get("seed")
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError("seed must be an integer in [0, 2**64 - 1]")
-    if operation in (EXPORT_REVIEW, IMPORT_REVIEW):
+    if operation in (EXPORT_REVIEW, IMPORT_REVIEW, GENERATE_ACCURACY):
         for field in ("sample_result", "saved_plan"):
             if not isinstance(request.get(field), dict):
                 raise ValueError(f"{field} must be an object")
@@ -89,6 +90,18 @@ def read_request(path):
             raise ValueError("review import needs an absolute Excel workbook path")
         if Path(workbook).suffix.lower() != ".xlsx" or not request["saved_plan"]:
             raise ValueError("review import needs an XLSX workbook and the saved review plan")
+    if operation == GENERATE_ACCURACY:
+        published = request.get("published_run")
+        sampling = published.get("request") if isinstance(published, dict) else None
+        if (
+            not isinstance(sampling, dict) or published.get("status") != "succeeded"
+            or published.get("run_id") != request["sample_result"].get("run_id")
+            or sampling.get("job_id") != request["job_id"]
+            or sampling.get("legend") != request["legend"]
+            or not isinstance(request.get("interpretation"), dict)
+            or not isinstance(request.get("workbook_path"), str)
+        ):
+            raise ValueError("accuracy needs the published run and its validated interpretation")
     return request
 
 
@@ -269,6 +282,8 @@ def operation_error_code(error, operation):
         return "review_export_failed"
     if operation == IMPORT_REVIEW:
         return "review_import_failed"
+    if operation == GENERATE_ACCURACY:
+        return "accuracy_failed"
     if isinstance(error, FileNotFoundError) and error.filename:
         if Path(error.filename).suffix in WEIGHT_SUFFIXES:
             return "missing_weights"
@@ -296,6 +311,15 @@ def main():
         try:
             if operation == CHECK_MODELS:
                 operation_result = check_frozen_models(Path(request["model_dir"]))
+            elif operation == GENERATE_ACCURACY:
+                if __package__:
+                    from . import accuracy
+                else:
+                    import accuracy
+
+                stats = accuracy.estimate(request["sample_result"], request["saved_plan"],
+                                          request["interpretation"], request["legend"])
+                operation_result = {"accuracy": stats, "sample_run_id": request["sample_result"]["run_id"]}
             elif operation in (EXPORT_REVIEW, IMPORT_REVIEW):
                 if __package__:
                     from . import review
@@ -326,6 +350,10 @@ def main():
         if operation == EXPORT_REVIEW:
             review.write_package(output_dir / review.PACKAGE_NAME, request["sample_result"],
                                  request["year"], request["legend"], result["review_plan"])
+        if operation == GENERATE_ACCURACY:
+            accuracy.write_reports(output_dir, request["sample_result"], request["saved_plan"],
+                                   request["legend"], request["published_run"], request["workbook_path"],
+                                   result["accuracy"])
         pending = output_dir / f"{RESULT_NAME}.tmp"
         pending.write_text(result_json, encoding="utf-8")
         pending.replace(output_dir / RESULT_NAME)

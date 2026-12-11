@@ -11,6 +11,8 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -37,6 +39,7 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTimer>
 #include <QTransform>
 #include <QUuid>
@@ -246,10 +249,10 @@ bool ValidInterpretation(const QJsonObject& value, const QJsonObject& plan, cons
     return value.value("labelled").toInt(-1) == labelled && value.value("mode").toString() == mode;
 }
 
-bool SaveReviewPackage(const QString& source, const QString& target, QString* error) {
+bool SaveGeneratedFile(const QString& source, const QString& target, const QByteArray& signature, QString* error) {
     QFile input(source);
-    if (!input.open(QIODevice::ReadOnly) || !input.peek(4).startsWith("PK\x03\x04")) {
-        *error = QObject::tr("无法读取解译 ZIP：%1").arg(QDir::toNativeSeparators(source));
+    if (!input.open(QIODevice::ReadOnly) || !input.peek(signature.size()).startsWith(signature)) {
+        *error = QObject::tr("无法读取待导出的文件：%1").arg(QDir::toNativeSeparators(source));
         return false;
     }
 
@@ -264,7 +267,7 @@ bool SaveReviewPackage(const QString& source, const QString& target, QString* er
             return true;
         }
     }
-    *error = QObject::tr("无法保存解译 ZIP：%1\n%2").arg(QDir::toNativeSeparators(target),
+    *error = QObject::tr("无法保存文件：%1\n%2").arg(QDir::toNativeSeparators(target),
         input.error() == QFileDevice::NoError ? output.errorString() : input.errorString());
     return false;
 }
@@ -582,6 +585,24 @@ public:
         UiTheme::SetTextRole(review_summary_, UiTheme::TextRole::kSecondary);
         layout->addWidget(review_summary_);
 
+        report_ = new QPushButton(tr("查看精度报告…"), this);
+        report_->setObjectName("seed47_view_accuracy");
+        report_->setEnabled(false);
+        report_->setToolTip(tr("使用已发布抽样、固定核验计划和通过校验的回填计算精度。"));
+        report_status_ = new QLabel(this);
+        report_status_->setObjectName("seed47_report_status");
+        UiTheme::SetTextRole(report_status_, UiTheme::TextRole::kSecondary);
+        auto* report_row = new QHBoxLayout();
+        report_row->addWidget(report_);
+        report_row->addWidget(report_status_);
+        report_row->addStretch();
+        layout->addLayout(report_row);
+        connect(report_, &QPushButton::clicked, this, [this] {
+            if (report_->isEnabled()) {
+                StartReviewJob(ReviewOperation::Accuracy, {}, {});
+            }
+        });
+
         connect(export_, &QPushButton::clicked, this, [this] { ExportReview(); });
         connect(import_, &QPushButton::clicked, this, [this] { ImportReview(); });
         connect(&review_process_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
@@ -888,7 +909,10 @@ private:
         start_->setEnabled(process_ != nullptr && available);
         cancel_->setEnabled(running && owns_run_);
         export_->setEnabled(available && state_.contains("published_result"));
-        import_->setEnabled(available && state_.value("review").toObject().contains("plan"));
+        const QJsonObject review = state_.value("review").toObject();
+        import_->setEnabled(available && review.contains("plan"));
+        report_->setEnabled(available && state_.contains("published_result") && review.contains("plan")
+            && review.value("status") == QJsonValue("interpreted") && review.contains("interpretation"));
     }
 
     void SetStatus(const QString& message, UiTheme::FeedbackState state = UiTheme::FeedbackState::kNone) {
@@ -1023,9 +1047,22 @@ private:
     }
 
 
+    QString ReportInputsId() const {
+        const QJsonObject review = state_.value("review").toObject();
+        const QJsonArray inputs{state_.value("published_result"), PublishedRun(state_),
+            review.value("plan"), review.value("interpretation")};
+        return QString::fromLatin1(QCryptographicHash::hash(
+            QJsonDocument(inputs).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+    }
+
     void RefreshReviewSummary() {
         const QJsonObject review = state_.value("review").toObject();
         const QJsonObject plan = review.value("plan").toObject();
+        const QJsonObject report = state_.value("report").toObject();
+        const bool interpreted = review.value("status").toString() == "interpreted";
+        const bool generated = interpreted && report.value("status").toString() == "generated"
+            && report.value("inputs_id").toString() == ReportInputsId();
+        report_status_->setText(generated ? tr("报告已生成") : interpreted ? tr("可生成报告") : tr("等待有效回填"));
         if (plan.isEmpty()) {
             review_summary_->hide();
             return;
@@ -1049,7 +1086,7 @@ private:
         review_summary_->show();
     }
 
-    enum class ReviewOperation { Export, Import };
+    enum class ReviewOperation { Export, Import, Accuracy };
 
     struct ReviewJob {
         QTemporaryDir directory{QDir::temp().filePath("seed47-review-XXXXXX")};
@@ -1057,6 +1094,7 @@ private:
         QString path;
         QString run_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QJsonObject parameters;
+        QString report_inputs_id;
     };
 
     void ExportReview() {
@@ -1104,7 +1142,7 @@ private:
         }
         auto job = std::make_unique<ReviewJob>();
         if (!job->directory.isValid()) {
-            SetStatus(tr("无法创建 Seed 47 解译临时目录：%1").arg(job->directory.errorString()),
+            SetStatus(tr("无法创建 Seed 47 临时目录：%1").arg(job->directory.errorString()),
                 UiTheme::FeedbackState::kError);
             return;
         }
@@ -1112,17 +1150,24 @@ private:
         job->path = path;
         job->parameters = parameters;
         const bool importing = operation == ReviewOperation::Import;
+        const bool reporting = operation == ReviewOperation::Accuracy;
         const QDir directory(job->directory.path());
         const QJsonObject result = state_.value("published_result").toObject();
         const QJsonObject review = state_.value("review").toObject();
-        const QJsonObject sampling = PublishedRun(state_).value("request").toObject();
+        const QJsonObject published_run = PublishedRun(state_);
+        const QJsonObject sampling = published_run.value("request").toObject();
         QJsonObject request{
-            {"protocol_version", 1}, {"operation", importing ? "import_review" : "export_review"},
+            {"protocol_version", 1}, {"operation", reporting ? "generate_accuracy" : importing ? "import_review" : "export_review"},
             {"job_id", result.value("job_id")}, {"run_id", job->run_id},
             {"output_dir", directory.filePath("output")}, {"sample_result", result},
             {"saved_plan", review.value("plan").toObject()}, {"legend", sampling.value("legend")},
         };
-        if (importing) {
+        if (reporting) {
+            job->report_inputs_id = ReportInputsId();
+            request.insert("published_run", published_run);
+            request.insert("interpretation", review.value("interpretation"));
+            request.insert("workbook_path", review.value("last_import_path").toString());
+        } else if (importing) {
             request.insert("workbook_path", QFileInfo(path).absoluteFilePath());
         } else {
             request.insert("review_parameters", parameters);
@@ -1132,13 +1177,14 @@ private:
         const QByteArray bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
         if (!request_file.open(QIODevice::WriteOnly) || request_file.write(bytes) != bytes.size()
             || !request_file.commit()) {
-            SetStatus(tr("无法保存解译请求：%1").arg(request_file.errorString()), UiTheme::FeedbackState::kError);
+            SetStatus(tr("无法保存 Seed 47 请求：%1").arg(request_file.errorString()), UiTheme::FeedbackState::kError);
             return;
         }
 
         active_review_ = std::move(job);
         RefreshButtons();
-        SetStatus(importing ? tr("正在校验 Seed 47 解译工作簿…") : tr("正在生成 Seed 47 解译包…"));
+        SetStatus(reporting ? tr("正在计算 Seed 47 面积加权精度…")
+            : importing ? tr("正在校验 Seed 47 解译工作簿…") : tr("正在生成 Seed 47 解译包…"));
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert("PYTHONIOENCODING", "utf-8");
         review_process_.setProcessEnvironment(environment);
@@ -1163,9 +1209,11 @@ private:
         }
         RefreshButtons();
         const bool importing = job->operation == ReviewOperation::Import;
+        const bool reporting = job->operation == ReviewOperation::Accuracy;
         if (!completed) {
-            const QString message = diagnostic.isEmpty() ? tr("解译进程异常退出。") : diagnostic;
-            SetStatus(importing ? tr("Excel 回填失败：%1").arg(message) : tr("解译包导出失败：%1").arg(message),
+            const QString message = diagnostic.isEmpty() ? tr("Seed 47 进程异常退出。") : diagnostic;
+            SetStatus((reporting ? tr("精度报告生成失败：%1")
+                : importing ? tr("Excel 回填失败：%1") : tr("解译包导出失败：%1")).arg(message),
                 UiTheme::FeedbackState::kError);
             return;
         }
@@ -1179,10 +1227,12 @@ private:
         const QJsonObject published = state_.value("published_result").toObject();
         if (response.value("protocol_version").toInt() != 1 || response.value("run_id").toString() != job->run_id
             || response.value("job_id") != published.value("job_id")) {
-            SetStatus(tr("Seed 47 解译结果与当前任务不一致。"), UiTheme::FeedbackState::kError);
+            SetStatus(tr("Seed 47 处理结果与当前任务不一致。"), UiTheme::FeedbackState::kError);
             return;
         }
-        if (importing) {
+        if (reporting) {
+            FinishAccuracy(*job, response, published, output);
+        } else if (importing) {
             FinishImport(*job, response);
         } else {
             FinishExport(*job, response, published, output);
@@ -1201,7 +1251,7 @@ private:
             return;
         }
         QString error;
-        if (!SaveReviewPackage(output.filePath("sample_package.zip"), job.path, &error)) {
+        if (!SaveGeneratedFile(output.filePath("sample_package.zip"), job.path, "PK\x03\x04", &error)) {
             SetStatus(error, UiTheme::FeedbackState::kError);
             return;
         }
@@ -1261,10 +1311,78 @@ private:
         review.insert("imported_at", NowUtc());
         state_.insert("review", review);
         RefreshReviewSummary();
+        RefreshButtons();
         NotifyChanged();
         SetStatus(tr("Excel 回填校验通过。请保存工程以保留本次回填。"), UiTheme::FeedbackState::kSuccess);
     }
 
+
+    void FinishAccuracy(const ReviewJob& job, const QJsonObject& response, const QJsonObject& published,
+        const QDir& output) {
+        QFile html(output.filePath("accuracy.html"));
+        const QString excel = output.filePath("accuracy.xlsx");
+        if (job.report_inputs_id != ReportInputsId() || response.value("sample_run_id") != published.value("run_id")
+            || response.value("accuracy").toObject().isEmpty() || !html.open(QIODevice::ReadOnly)
+            || !html.peek(15).startsWith("<!DOCTYPE html>") || !QFileInfo(excel).isFile()) {
+            SetStatus(tr("精度报告不完整，或与当前抽样、核验计划和回填不一致。"), UiTheme::FeedbackState::kError);
+            return;
+        }
+        const QJsonObject previous_report = state_.value("report").toObject();
+        if (previous_report.value("inputs_id").toString() != job.report_inputs_id
+            || previous_report.value("status").toString() != "generated") {
+            state_.insert("report", QJsonObject{{"status", "generated"}, {"inputs_id", job.report_inputs_id},
+                {"generated_at", NowUtc()}});
+            RefreshReviewSummary();
+            NotifyChanged();
+        }
+        SetStatus(tr("已生成 Seed 47 精度报告。"), UiTheme::FeedbackState::kSuccess);
+
+        QDialog dialog(this);
+        dialog.setObjectName("seed47_accuracy_dialog");
+        dialog.setWindowTitle(tr("Seed 47 土地覆盖精度报告"));
+        dialog.resize(900, 670);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* preview = new QTextBrowser(&dialog);
+        preview->setObjectName("seed47_accuracy_preview");
+        preview->setHtml(QString::fromUtf8(html.readAll()));
+        html.close();
+        layout->addWidget(preview);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+        auto* save_html = buttons->addButton(tr("导出 HTML…"), QDialogButtonBox::ActionRole);
+        save_html->setObjectName("seed47_save_accuracy_html");
+        auto* save_excel = buttons->addButton(tr("导出 Excel…"), QDialogButtonBox::ActionRole);
+        save_excel->setObjectName("seed47_save_accuracy_excel");
+        connect(save_html, &QPushButton::clicked, &dialog, [&] {
+            SaveAccuracyFile(&dialog, html.fileName(), "html", tr("HTML 报告 (*.html)"), "<!DOCTYPE html>");
+        });
+        connect(save_excel, &QPushButton::clicked, &dialog, [&] {
+            SaveAccuracyFile(&dialog, excel, "xlsx", tr("Excel 报告 (*.xlsx)"), "PK\x03\x04");
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.exec();
+    }
+
+    void SaveAccuracyFile(QWidget* parent, const QString& source, const QString& suffix,
+        const QString& filter, const QByteArray& signature) {
+        QFileDialog dialog(parent, tr("保存 Seed 47 精度报告"));
+        dialog.setAcceptMode(QFileDialog::AcceptSave);
+        dialog.setFileMode(QFileDialog::AnyFile);
+        dialog.setNameFilter(filter);
+        dialog.setDefaultSuffix(suffix);
+        dialog.selectFile("accuracy." + suffix);
+        if (dialog.exec() != QDialog::Accepted) {
+            return;
+        }
+        const QString target = dialog.selectedFiles().constFirst();
+        QString error;
+        if (!target.endsWith("." + suffix, Qt::CaseInsensitive)) {
+            error = tr("精度报告文件名须以 .%1 结尾。").arg(suffix);
+        } else if (SaveGeneratedFile(source, target, signature, &error)) {
+            return;
+        }
+        QMessageBox::warning(parent, tr("导出精度报告失败"), error);
+    }
 
     void Start() {
         QJsonObject request;
@@ -1351,6 +1469,8 @@ private:
     QPushButton* cancel_ = nullptr;
     QPushButton* export_ = nullptr;
     QPushButton* import_ = nullptr;
+    QPushButton* report_ = nullptr;
+    QLabel* report_status_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QLabel* status_ = nullptr;
     QLabel* summary_ = nullptr;
