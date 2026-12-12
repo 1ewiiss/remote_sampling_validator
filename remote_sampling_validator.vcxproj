@@ -76,7 +76,7 @@
     <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
-    <LocalDebuggerEnvironment>PATH=D:\Qt\5.15.2\msvc2019_64\bin;$(LOCALAPPDATA)\vcpkg\remote_sampling_validator\x64-windows-v142\bin;%PATH%</LocalDebuggerEnvironment>
+    <LocalDebuggerEnvironment>PATH=$(QtToolsPath);$(VcpkgInstalledDir)$(VcpkgTriplet)\bin;%PATH%</LocalDebuggerEnvironment>
     <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
