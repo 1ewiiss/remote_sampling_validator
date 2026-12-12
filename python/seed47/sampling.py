@@ -1,5 +1,6 @@
 """Run Seed 47 on a product grid and a locally aligned spectral GeoTIFF."""
 
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -15,8 +16,9 @@ RISK_BATCH_SIZE = 65536
 _PPO_LOCK = Lock()
 
 
-def read_spectral_cube(path: str | Path, grid) -> np.ndarray:
-    """Read (24, height, width) in S1–S4 order, with B2/B3/B4/B8/B11/B12 per season."""
+@contextmanager
+def open_spectral_raster(path: str | Path, grid):
+    """Open a spectral raster and check its bands and geometry without reading pixels."""
     with rasterio.open(path) as dataset:
         if dataset.driver != "GTiff" or dataset.count != SPECTRAL_BAND_COUNT:
             raise ValueError(f"{path}: expected a 24-band spectral GeoTIFF")
@@ -32,8 +34,13 @@ def read_spectral_cube(path: str | Path, grid) -> np.ndarray:
             )
         if any(np.dtype(dtype).kind not in "iuf" for dtype in dataset.dtypes):
             raise ValueError(f"{path}: spectral bands must contain real numeric values")
+        yield dataset
 
-        cube = np.empty((SPECTRAL_BAND_COUNT, *spec.shape), dtype=np.float32)
+
+def read_spectral_cube(path: str | Path, grid) -> np.ndarray:
+    """Read (24, height, width) in S1–S4 order, with B2/B3/B4/B8/B11/B12 per season."""
+    with open_spectral_raster(path, grid) as dataset:
+        cube = np.empty((SPECTRAL_BAND_COUNT, *grid.spec.shape), dtype=np.float32)
         for band_index, nodata in zip(dataset.indexes, dataset.nodatavals):
             band = dataset.read(band_index, masked=True)
             values = band.astype(np.float32, copy=False).filled(np.nan)

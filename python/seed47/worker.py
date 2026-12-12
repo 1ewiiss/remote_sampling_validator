@@ -266,7 +266,10 @@ def sample(request, progress):
             config = gee.GeeConfig.from_request(request.get("gee_config", {}))
             sampling._validate_spatial_grid(grid)
         else:
-            spectral = sampling.read_spectral_cube(request["spectral_tiff"], grid)
+            # Validate the input before loading B, without retaining its full pixel cube
+            # during the random forest deserialization peak.
+            with sampling.open_spectral_raster(request["spectral_tiff"], grid):
+                pass
     except (OSError, ValueError) as error:
         raise OperationError("invalid_input", str(error)) from error
 
@@ -290,9 +293,14 @@ def sample(request, progress):
 
         from risk_b.features import spatial_features
 
-        risk = sampling.predict_risks(
-            grid, spectral, inference["load_b_model"](), inference["predict_b"], spatial_features
-        )
+        model = inference["load_b_model"]()
+        if not from_gee:
+            try:
+                spectral = sampling.read_spectral_cube(request["spectral_tiff"], grid)
+            except (OSError, ValueError) as error:
+                raise OperationError("invalid_input", str(error)) from error
+        risk = sampling.predict_risks(grid, spectral, model, inference["predict_b"], spatial_features)
+        del spectral, model
         if from_gee:
             progress("ppo_sampling", 85)
         result = sampling.draw_samples(
