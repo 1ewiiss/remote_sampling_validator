@@ -682,8 +682,8 @@ public:
         map_->ClearAllLayers();
         summary_->hide();
         progress_->setValue(0);
-        SetStatus({});
         reference_warnings_.clear();
+        SetStatus({});
         if (state.isEmpty()) {
             return {};
         }
