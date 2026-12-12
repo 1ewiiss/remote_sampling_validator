@@ -154,14 +154,25 @@ def _decode_window(payload, spec, transform, height, width):
 
 def _failure_kind(error):
     from google.auth.exceptions import RefreshError, TransportError
+    from httplib2 import ServerNotFoundError
     from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout
 
     while error is not None:
         status = getattr(getattr(error, "resp", None), "status", None)
+        if status == 403:
+            # The Google API also uses 403 for retryable request rate limits.
+            details = getattr(error, "error_details", None)
+            if isinstance(details, list) and any(
+                isinstance(detail, dict)
+                and detail.get("reason") in ("rateLimitExceeded", "userRateLimitExceeded")
+                for detail in details
+            ):
+                return "transient"
         if status in (401, 403) or isinstance(error, RefreshError):
             return "auth"
         if status in (408, 429, 500, 502, 503, 504) or isinstance(
-            error, (TimeoutError, ConnectionError, IncompleteRead, TransportError, RequestsConnectionError, Timeout)
+            error, (TimeoutError, ConnectionError, IncompleteRead, TransportError,
+                    RequestsConnectionError, Timeout, ServerNotFoundError)
         ):
             return "transient"
         error = error.__cause__ or error.__context__
