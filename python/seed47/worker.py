@@ -6,7 +6,7 @@ extracted Seed47_Model_Handoff directory containing manifest.json.
 Sampling uses a product_tiff path, integer legend_codes, a positive budget
 and a nonnegative integer seed. sample_local takes an aligned spectral_tiff.
 sample_gee takes a gee_project, an integer year and optional gee_config
-overrides for the provisional settings in gee.py. Both deliver 24 reflectance
+overrides for the training extraction settings in gee.py. Both deliver 24 reflectance
 bands to B in S1–S4 order, with B2, B3, B4, B8, B11, B12 per season.
 """
 

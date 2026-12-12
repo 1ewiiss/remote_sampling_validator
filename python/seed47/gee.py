@@ -8,6 +8,8 @@ import time
 
 PRODUCT_COLLECTION = "COPERNICUS/S2_HARMONIZED"
 QA_COLLECTION = "GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED"
+TRAINING_RECIPE = "sichuan_rl_2018_105_v1"
+TRAINING_HALO = 16
 OPTICAL_BANDS = ("B2", "B3", "B4", "B8", "B11", "B12")
 SEASONS = ("S1", "S2", "S3", "S4")
 SPECTRAL_BANDS = tuple(f"{season}_{band}" for season in SEASONS for band in OPTICAL_BANDS)
@@ -26,11 +28,11 @@ class GeeError(RuntimeError):
 
 @dataclass(frozen=True)
 class GeeConfig:
-    """Provisional handoff settings, pending comparison with training spectra."""
+    """Optical defaults from the original Sichuan 2018 extraction script."""
 
     qa_band: str = "cs_cdf"
     clear_threshold: float = 0.60
-    min_clear_observations: int = 1
+    min_clear_observations: int = 3
     dn_divisor: float = 10000.0
     resampling: str = "bilinear"
     window_size: int = 256
@@ -71,32 +73,44 @@ def date_boundaries(year):
 
 
 def _prepare_image(ee, spec, year, config):
-    area = ee.Geometry.Rectangle(list(spec.bounds), proj=spec.crs.to_string(), geodesic=False)
+    # Match the training grid: project each scene onto the full grid with
+    # a halo before taking medians, regardless of the download window size.
+    padded = spec.transform * spec.transform.translation(-TRAINING_HALO, -TRAINING_HALO)
+    geo = {"crs": spec.crs.to_string(), "crsTransform": list(padded[:6])}
+    xmin, ymin, xmax, ymax = spec.bounds
+    pad_x = TRAINING_HALO * (abs(padded.a) + abs(padded.b))
+    pad_y = TRAINING_HALO * (abs(padded.d) + abs(padded.e))
+    area = ee.Geometry.Rectangle([xmin - pad_x, ymin - pad_y, xmax + pad_x, ymax + pad_y],
+                                 proj=geo["crs"], geodesic=False)
     dates = date_boundaries(year)
     qa = ee.ImageCollection(QA_COLLECTION).filterBounds(area).filterDate(dates[0], dates[-1])
     source = ee.ImageCollection(PRODUCT_COLLECTION).filterBounds(area).filterDate(dates[0], dates[-1])
     linked = source.linkCollection(qa, [config.qa_band], matchPropertyName="system:index")
 
     def reflectance(scene):
-        clear = scene.select(config.qa_band).gte(config.clear_threshold)
-        optical = scene.select(list(OPTICAL_BANDS)).toFloat().divide(config.dn_divisor).updateMask(clear)
+        clear = scene.select(config.qa_band).reproject(**geo).gte(config.clear_threshold)
+        optical = scene.select(list(OPTICAL_BANDS)).multiply(1 / config.dn_divisor)
         if config.resampling == "bilinear":
             optical = optical.resample("bilinear")
-        return optical.copyProperties(scene, ["system:time_start"])
+        optical = optical.reproject(**geo).clip(area)
+        common = optical.mask().reduce(ee.Reducer.min())
+        return optical.updateMask(common.And(clear)).copyProperties(scene, ["system:time_start"])
 
     masked = linked.map(reflectance)
-    # Give even an empty period all six bands without adding a valid observation.
-    empty = ee.Image.constant([0] * len(OPTICAL_BANDS)).rename(list(OPTICAL_BANDS)).toFloat().updateMask(0)
+    # Give even an empty period all six bands without adding an observation.
+    empty = (ee.Image.constant([0.0] * len(OPTICAL_BANDS)).rename(list(OPTICAL_BANDS))
+             .toFloat().reproject(**geo).selfMask())
     placeholder = ee.ImageCollection.fromImages([empty])
 
-    def composite(start, end, prefix):
-        scenes = masked.filterDate(start, end).merge(placeholder)
-        enough = scenes.count().gte(config.min_clear_observations)
-        names = [f"{prefix}_{band}" for band in OPTICAL_BANDS]
-        return scenes.median().updateMask(enough).rename(names)
+    def quarterly(start, end, season):
+        scenes = placeholder.merge(masked.filterDate(start, end))
+        count = scenes.select(OPTICAL_BANDS[0]).count().unmask(0, False)
+        names = [f"{season}_{band}" for band in OPTICAL_BANDS]
+        return scenes.median().updateMask(count.gte(config.min_clear_observations)).rename(names)
 
-    periods = [composite(dates[i], dates[i + 1], season) for i, season in enumerate(SEASONS)]
-    periods.append(composite(dates[0], dates[-1], "annual"))
+    periods = [quarterly(dates[i], dates[i + 1], season) for i, season in enumerate(SEASONS)]
+    # The annual median accepts even one clear observation with common band coverage.
+    periods.append(placeholder.merge(masked).median().rename([f"annual_{band}" for band in OPTICAL_BANDS]))
     # GeoTIFF pixel downloads can encode masked data as zero. Preserve valid zero
     # reflectance by replacing missing values explicitly, including outside scene footprints.
     return ee.Image.cat(*periods).select(list(DOWNLOAD_BANDS)).toFloat().unmask(NODATA, False)
@@ -226,7 +240,7 @@ def fetch_spectral_cube(grid, project, year, config, *, progress):
                 seasonal_counts[:, 0] += np.count_nonzero(missing.any(axis=1) & valid, axis=(1, 2))
                 seasonal_counts[:, 1] += np.count_nonzero(fallback.any(axis=1) & valid, axis=(1, 2))
                 seasonal_counts[:, 2] += np.count_nonzero(np.isnan(quarterly).any(axis=1) & valid, axis=(1, 2))
-                has_observations |= bool(np.isfinite(quarterly[..., valid]).any())
+                has_observations |= bool((np.isfinite(quarterly).any(axis=(0, 1)) & valid).any())
                 quarterly[..., ~valid] = np.nan
                 cube[:, window[0], window[1]] = tile[:len(SPECTRAL_BANDS)]
             else:
@@ -254,9 +268,12 @@ def fetch_spectral_cube(grid, project, year, config, *, progress):
         "project": project,
         "year": year,
         "config": {
-            **asdict(config), "status": "provisional", "product_collection": PRODUCT_COLLECTION,
-            "qa_collection": QA_COLLECTION, "qa_match_property": "system:index",
-            "quarter_reducer": "median", "annual_reducer": "median", "annual_fallback": "per_band",
+            **asdict(config), "reference_recipe": TRAINING_RECIPE, "halo_pixels": TRAINING_HALO,
+            "product_collection": PRODUCT_COLLECTION, "qa_collection": QA_COLLECTION,
+            "qa_match_property": "system:index", "qa_resampling": "nearest",
+            "observation_support": "all_six_optical_bands",
+            "quarter_reducer": "median", "annual_reducer": "median", "annual_min_clear_observations": 1,
+            "unfilled_policy": "nan_for_b_imputation",
         },
         "band_order": list(SPECTRAL_BANDS),
         "valid_pixel_count": population,
