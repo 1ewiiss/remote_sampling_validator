@@ -1,5 +1,7 @@
 # `remote_sampling_validator` vcpkg Manifest 迁移交接说明
 
+> 这份文档记录早期 vcpkg Manifest 迁移时的配置和验收结果。当前工程已关闭构建时自动安装，实际构建请按 [Windows x64 构建与发布](../../packaging/windows/README.md) 准备依赖。当前基线及端口选项见 [vcpkg.json](../../vcpkg.json)。
+
 > 编写日期：2026-07-11  
 > 当前分支：`chore/vcpkg-manifest`  
 > 开发环境：Visual Studio 2026、Qt 5.15.2、C++17、MSVC v142、x64
