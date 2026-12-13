@@ -1,0 +1,7 @@
+{
+  "protocol_version": 1,
+  "operation": "smoke_test",
+  "job_id": "SEED47-DEMO",
+  "run_id": "run-001",
+  "output_dir": "out/seed47/run-001"
+}

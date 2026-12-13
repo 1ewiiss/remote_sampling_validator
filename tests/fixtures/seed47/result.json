@@ -1,0 +1,14 @@
+{
+  "protocol_version": 1,
+  "job_id": "SEED47-DEMO",
+  "run_id": "run-001",
+  "points": [
+    {"point_id": "SEED47-DEMO-P0001", "row": 0, "col": 0, "product_code": 0, "risk": 0.04, "layer": 0},
+    {"point_id": "SEED47-DEMO-P0002", "row": 0, "col": 3, "product_code": 0, "risk": 0.18, "layer": 0},
+    {"point_id": "SEED47-DEMO-P0003", "row": 2, "col": 1, "product_code": 2, "risk": 0.73, "layer": 1}
+  ],
+  "layers": [
+    {"layer": 0, "N_h": 60, "n_h": 2},
+    {"layer": 1, "N_h": 40, "n_h": 1}
+  ]
+}

@@ -7,6 +7,7 @@
 #include <memory>
 #include <thread>
 
+#include <QtCore/QJsonObject>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QtGlobal>
@@ -89,6 +90,7 @@ struct ValidationTaskState {
 	// 四种抽样方法各自的界面状态。
 	SamplingDesignState sampling_design;
 	BatchDefaultsState batch_defaults;
+	QJsonObject seed47;
 
 	// 地图、样本表和确认页共同使用的唯一 Sample 列表。
 	QVector<sampling::Sample> samples;
@@ -107,6 +109,10 @@ struct ValidationTaskState {
 
 	int current_page_index = 0;
 };
+
+namespace remote_sampling_validator_internal {
+	QString ValidateSeed47Project(const QJsonValue& value);
+}
 
 QT_BEGIN_NAMESPACE
 class QAction;
@@ -356,6 +362,10 @@ private:
 	 * @brief Creates and connects the central area user-interface elements.
 	 */
 	void CreateCentralArea();
+	int CreateSeed47Page(MapCanvas* map);
+	void CaptureSeed47State();
+	QStringList RestoreSeed47State();
+	QWidget* seed47_page_ = nullptr;
 	/**
 	 * @brief Creates and connects the dock widgets user-interface elements.
 	 */

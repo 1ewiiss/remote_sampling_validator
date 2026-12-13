@@ -76,7 +76,7 @@
     <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
-    <LocalDebuggerEnvironment>PATH=D:\Qt\5.15.2\msvc2019_64\bin;$(LOCALAPPDATA)\vcpkg\remote_sampling_validator\x64-windows-v142\bin;%PATH%</LocalDebuggerEnvironment>
+    <LocalDebuggerEnvironment>PATH=$(QtToolsPath);$(VcpkgInstalledDir)$(VcpkgTriplet)\bin;%PATH%</LocalDebuggerEnvironment>
     <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -170,6 +170,7 @@
     <ClCompile Include="src\core\sample_io.cc" />
     <ClCompile Include="src\core\sampling_engine.cc" />
     <ClCompile Include="src\core\sampling_factory.cc" />
+    <ClCompile Include="src\core\seed47_process.cc" />
     <ClCompile Include="src\core\simple_random_sampling.cc" />
     <ClCompile Include="src\core\strata_layer.cc" />
     <ClCompile Include="src\core\stratified_sampling.cc" />
@@ -212,6 +213,7 @@
     <ClInclude Include="src\core\sample_io.h" />
     <ClInclude Include="src\core\sampling_engine.h" />
     <ClInclude Include="src\core\sampling_factory.h" />
+    <QtMoc Include="src\core\seed47_process.h" />
     <ClInclude Include="src\core\simple_random_sampling.h" />
     <ClInclude Include="src\core\strata_layer.h" />
     <ClInclude Include="src\core\stratified_sampling.h" />
@@ -227,6 +229,7 @@
     <ClCompile Include="src\ui\remote_sampling_validator_sample_review.cc" />
     <ClCompile Include="src\ui\remote_sampling_validator_sampling.cc" />
     <ClCompile Include="src\ui\remote_sampling_validator_shell.cc" />
+    <ClCompile Include="src\ui\remote_sampling_validator_seed47.cc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Condition="Exists('$(QtMsBuild)\qt.targets')">

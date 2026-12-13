@@ -1,0 +1,15 @@
+@echo off
+setlocal
+set "SEED47_PYTHON=%~dp0runtime\python\python.exe"
+set "SEED47_WORKER=%~dp0python\seed47\worker.py"
+set "SEED47_MODEL_DIR=%~dp0models\Seed47_Model_Handoff"
+set "PYTHONHOME="
+set "PYTHONPATH="
+set "PYTHONNOUSERSITE=1"
+set "QT_PLUGIN_PATH="
+set "QT_QPA_PLATFORM_PLUGIN_PATH="
+set "GDAL_DATA="
+set "GDAL_DRIVER_PATH="
+set "PROJ_DATA="
+set "PROJ_LIB="
+start "" /D "%~dp0." "%~dp0remote_sampling_validator.exe"
