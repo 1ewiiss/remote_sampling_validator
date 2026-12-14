@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QSet>
 
 namespace sampling {
 namespace {
@@ -215,12 +216,24 @@ OperationResult ProjectFromJson(const QJsonObject& object, ProjectData* project)
 
     const QJsonArray samples_array = samples_value.toArray();
     parsed_project.samples.reserve(samples_array.size());
+    QSet<int> sample_ids;
     for (int index = 0; index < samples_array.size(); ++index) {
         Sample sample;
         const OperationResult result = SampleFromJson(samples_array[index], index + 1, &sample);
         if (!result.ok) {
             return result;
         }
+        if (sample.sample_id <= 0) {
+            return OperationResult::Fail(
+                QString("Project sample %1 has a non-positive ID").arg(index + 1));
+        }
+        if (sample_ids.contains(sample.sample_id)) {
+            return OperationResult::Fail(
+                QString("Project sample %1 has duplicate ID %2")
+                    .arg(index + 1)
+                    .arg(sample.sample_id));
+        }
+        sample_ids.insert(sample.sample_id);
         parsed_project.samples.push_back(sample);
     }
 
