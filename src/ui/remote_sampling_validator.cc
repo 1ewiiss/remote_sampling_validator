@@ -203,16 +203,18 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 	connect(seed47, &sampling::Seed47Process::Finished, this,
 		[this, seed47, run_seed47, cancel_seed47, open_seed47_result](
 			sampling::Seed47Process::Outcome outcome, const QString& message) {
-			if (property(kSeed47ClosePending).toBool()) {
-				QTimer::singleShot(0, this, [this] { close(); });
-				return;
-			}
 			run_seed47->setEnabled(true);
 			cancel_seed47->setEnabled(false);
 			open_seed47_result->setEnabled(!seed47->LastResultPath().isEmpty());
 			statusBar()->showMessage(message.section('\n', 0, 0));
 			AppendLog(outcome == sampling::Seed47Process::Outcome::Succeeded
 				? tr("%1 %2").arg(message, seed47->LastResultPath()) : message);
+			if (property(kSeed47ClosePending).toBool()) {
+				QTimer::singleShot(0, this, [this] {
+					setProperty(kSeed47ClosePending, false);
+					close();
+				});
+			}
 		});
 
 	CreateToolBar();
