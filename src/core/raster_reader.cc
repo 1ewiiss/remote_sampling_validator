@@ -771,7 +771,16 @@ namespace sampling {
         int column,
         int row,
         int* classified_label) const {
-        return GetPixelValue(column, row, classified_label, nullptr);
+        bool is_no_data = false;
+        const OperationResult result =
+            GetPixelValue(column, row, classified_label, &is_no_data);
+        if (!result.ok) {
+            return result;
+        }
+        if (is_no_data) {
+            return OperationResult::Fail("Pixel is NoData");
+        }
+        return result;
     }
 
     OperationResult RasterReader::GetPixelValue(
