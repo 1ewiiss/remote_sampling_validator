@@ -53,6 +53,9 @@
 namespace {
 
 constexpr int kMaxSeed47Budget = 800;
+// Qt's JSON writer serializes integers as IEEE-754 doubles. Larger values
+// would be silently rounded before reaching the Python worker.
+constexpr qint64 kMaxSeed47JsonInteger = 9007199254740991LL;
 
 constexpr int kSeed47ProjectVersion = 1;
 
@@ -949,8 +952,10 @@ private:
             bool code_ok = false;
             const qint64 code = line.left(separator).trimmed().toLongLong(&code_ok);
             const QString name = line.mid(separator + 1).trimmed();
-            if (separator < 0 || !code_ok || name.isEmpty()) {
-                return Invalid(legend_, tr("图例第 %1 行需要整数编码和类别名称，格式为 编码=类别名称。").arg(i + 1));
+            if (separator < 0 || !code_ok || name.isEmpty()
+                || code < -kMaxSeed47JsonInteger || code > kMaxSeed47JsonInteger) {
+                return Invalid(legend_, tr("图例第 %1 行需要 %2 到 %3 之间的整数编码和类别名称，格式为 编码=类别名称。")
+                    .arg(i + 1).arg(-kMaxSeed47JsonInteger).arg(kMaxSeed47JsonInteger));
             }
             if (used.contains(code)) {
                 return Invalid(legend_, tr("图例第 %1 行的类别编码 %2 重复。").arg(i + 1).arg(code));
@@ -994,8 +999,9 @@ private:
 
         bool seed_ok = false;
         const qint64 seed = seed_->text().trimmed().toLongLong(&seed_ok);
-        if (!seed_ok || seed < 0) {
-            return Invalid(seed_, tr("抽样种子须为 0 至 9223372036854775807 之间的整数。"));
+        if (!seed_ok || seed < 0 || seed > kMaxSeed47JsonInteger) {
+            return Invalid(seed_, tr("抽样种子须为 0 至 %1 之间的整数。")
+                .arg(kMaxSeed47JsonInteger));
         }
         bool budget_ok = false;
         const int budget = budget_->text().trimmed().toInt(&budget_ok);
