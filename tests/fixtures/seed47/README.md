@@ -12,12 +12,12 @@ python -B python/seed47/worker.py --request tests/fixtures/seed47/request.json
 
 当 `out/seed47/run-001` 尚不存在时，首次运行应返回 `0`，标准输出逐行解析后与 [progress.jsonl](progress.jsonl) 一致，结果与 [result.json](result.json) 样例的 JSON 内容一致。原样再次运行会因输出目录已存在而返回 `1`，输出 [progress-failed.jsonl](progress-failed.jsonl) 所示进度并保留上次结果。请求不可读或无效时返回 `2`，诊断写入标准错误。只有进程成功退出且结果校验通过时，调用方才采用本次结果。
 
-## 网格单测
+## 网格、光谱与协议单测
 
 在具备 [锁定依赖](../../../python/seed47/requirements-lock.txt) 的 Python 环境中，从仓库根目录执行。
 
 ```powershell
-python -B -m unittest discover -s tests/fixtures/seed47 -p test_grid.py -v
+python -B -m unittest discover -s tests/fixtures/seed47 -p "test_*.py" -v
 ```
 
-测试会在临时目录生成小型 GeoTIFF，覆盖有效像元掩膜、NoData、合法编码 0、坐标与重投影。真实模型、离线光谱和桌面验收见 [Seed 47 桌面使用与手测](../../../src/docs/seed47_desktop_guide.md)。
+测试会在临时目录生成小型 GeoTIFF，覆盖有效像元掩膜、NoData（含 64 位整数）、合法编码 0、坐标与重投影，并检查精度报告和 worker 写入失败进度。真实模型、离线光谱和桌面验收见 [Seed 47 桌面使用与手测](../../../src/docs/seed47_desktop_guide.md)。
