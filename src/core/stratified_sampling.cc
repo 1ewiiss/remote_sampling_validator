@@ -69,6 +69,8 @@ OperationResult CountCandidates(
     const double origin_x = info.geo_transform[0];
     const double origin_y = info.geo_transform[3];
     const double pixel_width = info.geo_transform[1];
+    const double row_shear_x = info.geo_transform[2];
+    const double column_shear_y = info.geo_transform[4];
     const double pixel_height = info.geo_transform[5];
 
     CandidateCounts next_counts;
@@ -84,12 +86,14 @@ OperationResult CountCandidates(
         if (!result.ok) {
             return result;
         }
-        const double y = origin_y
-                         + (static_cast<double>(row) + 0.5) * pixel_height;
+        double y = origin_y
+                   + (static_cast<double>(column_min) + 0.5) * column_shear_y
+                   + (static_cast<double>(row) + 0.5) * pixel_height;
         double x = origin_x
-                   + (static_cast<double>(column_min) + 0.5) * pixel_width;
+                   + (static_cast<double>(column_min) + 0.5) * pixel_width
+                   + (static_cast<double>(row) + 0.5) * row_shear_x;
         for (int column = column_min; column <= column_max;
-             ++column, x += pixel_width) {
+             ++column, x += pixel_width, y += column_shear_y) {
             if (!roi_mask.IsInside(column, row)) {
                 continue;
             }
@@ -366,6 +370,8 @@ OperationResult StratifiedSampling::GenerateWithAllocations(
     const double origin_x = info.geo_transform[0];
     const double origin_y = info.geo_transform[3];
     const double pixel_width = info.geo_transform[1];
+    const double row_shear_x = info.geo_transform[2];
+    const double column_shear_y = info.geo_transform[4];
     const double pixel_height = info.geo_transform[5];
 
     std::vector<int> row_labels;
@@ -378,12 +384,14 @@ OperationResult StratifiedSampling::GenerateWithAllocations(
         if (!result.ok) {
             return result;
         }
-        const double y = origin_y
-                         + (static_cast<double>(row) + 0.5) * pixel_height;
+        double y = origin_y
+                   + (static_cast<double>(column_min) + 0.5) * column_shear_y
+                   + (static_cast<double>(row) + 0.5) * pixel_height;
         double x = origin_x
-                   + (static_cast<double>(column_min) + 0.5) * pixel_width;
+                   + (static_cast<double>(column_min) + 0.5) * pixel_width
+                   + (static_cast<double>(row) + 0.5) * row_shear_x;
         for (int column = column_min; column <= column_max;
-             ++column, x += pixel_width) {
+             ++column, x += pixel_width, y += column_shear_y) {
             if (!roi_mask.IsInside(column, row)) {
                 continue;
             }
