@@ -1,0 +1,153 @@
+"""Seed 47 worker fixtures for report metadata and failure progress."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+from python.seed47 import worker
+
+
+def accuracy_request(output_dir: Path, *, input_fingerprints):
+    legend = [{"code": 1, "name": "water"}]
+    sample_result = {
+        "protocol_version": 1,
+        "job_id": "job-1",
+        "run_id": "run-1",
+        "budget": 1,
+        "seed": 47,
+        "grid": {
+            "crs": "EPSG:32647",
+            "transform": [10, 0, 500000, 0, -10, 4100000],
+            "width": 1,
+            "height": 1,
+            "bounds": [500000, 4099990, 500010, 4100000],
+            "valid_pixel_count": 1,
+        },
+        "models": {
+            "b_model_id": "b" * 64,
+            "seed47_checkpoint": {
+                "seed": 47,
+                "training_episodes": 30400,
+                "sha256": "c" * 64,
+            },
+        },
+        "points": [
+            {
+                "point_id": "job-1-P0001",
+                "rank": 1,
+                "layer": 0,
+                "product_code": 1,
+                "row": 0,
+                "col": 0,
+                "risk": 0.05,
+                "pixel_index": 0,
+            }
+        ],
+        "layers": [{"layer": 0, "N_h": 1, "n_h": 1}],
+    }
+    plan = {
+        "version": 1,
+        "sample_run_id": "run-1",
+        "parameters": {"t_low": 0.1, "t_review": 0.5, "review_mode": "full"},
+        "audit_seed": "a" * 64,
+        "points": [
+            {"point_id": "job-1-P0001", "longitude": 100.0, "latitude": 0.0,
+             "review_group": "low", "required": True}
+        ],
+        "cells": [
+            {"layer": 0, "review_group": "low", "m": 1, "k": 1,
+             "required_point_ids": ["job-1-P0001"]}
+        ],
+    }
+    interpretation = {
+        "version": 1,
+        "sample_run_id": "run-1",
+        "records": [
+            {"point_id": "job-1-P0001", "reference_code": 1,
+             "image_date": "", "notes": ""}
+        ],
+        "labelled": 1,
+        "mode": "full",
+    }
+    published_run = {
+        "status": "succeeded",
+        "run_id": "run-1",
+        "request": {
+            "protocol_version": 1,
+            "operation": "sample_local",
+            "job_id": "job-1",
+            "product_tiff": "product.tif",
+            "spectral_tiff": "spectral.tif",
+            "legend": legend,
+            "legend_codes": [1],
+            "budget": 1,
+            "seed": 47,
+        },
+        "input_fingerprints": input_fingerprints,
+    }
+    return {
+        "protocol_version": 1,
+        "operation": "generate_accuracy",
+        "job_id": "job-1",
+        "run_id": "report-1",
+        "output_dir": str(output_dir),
+        "sample_result": sample_result,
+        "saved_plan": plan,
+        "legend": legend,
+        "interpretation": interpretation,
+        "published_run": published_run,
+        "workbook_path": "review.xlsx",
+    }
+
+
+def run_worker(request: dict, root: Path):
+    request_path = root / "request.json"
+    request_path.write_text(json.dumps(request), encoding="utf-8")
+    stdout = StringIO()
+    stderr = StringIO()
+    with mock.patch.object(worker.sys, "argv", ["worker.py", "--request", str(request_path)]):
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = worker.main()
+    events = [json.loads(line) for line in stdout.getvalue().splitlines() if line]
+    return code, events, stderr.getvalue()
+
+
+class WorkerReportTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def test_report_does_not_require_year_or_legends_in_sampling_request(self):
+        request = accuracy_request(self.root / "output", input_fingerprints={})
+        request["published_run"]["request"].pop("year", None)
+        request["published_run"]["request"].pop("legend", None)
+
+        code, events, stderr = run_worker(request, self.root)
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(events[-1]["stage"], "write_result")
+        self.assertEqual(events[-1]["status"], "succeeded")
+        self.assertTrue((self.root / "output" / "result.json").is_file())
+        self.assertTrue((self.root / "output" / "accuracy.html").is_file())
+        self.assertTrue((self.root / "output" / "accuracy.xlsx").is_file())
+
+    def test_write_result_failure_emits_failed_progress(self):
+        request = accuracy_request(self.root / "output", input_fingerprints=[])
+
+        code, events, stderr = run_worker(request, self.root)
+
+        self.assertEqual(code, 1)
+        self.assertIn("write_result:", stderr)
+        failed = [event for event in events if event["stage"] == "write_result"
+                  and event["status"] == "failed"]
+        self.assertEqual(len(failed), 1)
+        self.assertFalse((self.root / "output" / "result.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

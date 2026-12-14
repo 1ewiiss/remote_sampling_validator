@@ -109,7 +109,7 @@ def read_request(path):
             not isinstance(sampling, dict) or published.get("status") != "succeeded"
             or published.get("run_id") != request["sample_result"].get("run_id")
             or sampling.get("job_id") != request["job_id"]
-            or sampling.get("legend") != request["legend"]
+            or ("legend" in sampling and sampling.get("legend") != request["legend"])
             or not isinstance(request.get("interpretation"), dict)
             or not isinstance(request.get("workbook_path"), str)
         ):
@@ -414,7 +414,7 @@ def main():
         pending = output_dir / f"{RESULT_NAME}.tmp"
         pending.write_text(result_json, encoding="utf-8")
         pending.replace(output_dir / RESULT_NAME)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except Exception as error:
         print(f"write_result: {error}", file=sys.stderr)
         emit_progress(run, "write_result", "failed", write_percent)
         return 1
