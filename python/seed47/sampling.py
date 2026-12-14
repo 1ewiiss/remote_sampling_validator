@@ -3,9 +3,12 @@
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
+from xml.etree import ElementTree
 
 import numpy as np
 import rasterio
+from rasterio.io import MemoryFile
+from rasterio.shutil import copy as copy_raster
 
 
 SPECTRAL_BAND_COUNT = 24
@@ -41,7 +44,7 @@ def read_spectral_cube(path: str | Path, grid) -> np.ndarray:
     """Read (24, height, width) in S1–S4 order, with B2/B3/B4/B8/B11/B12 per season."""
     with open_spectral_raster(path, grid) as dataset:
         cube = np.empty((SPECTRAL_BAND_COUNT, *grid.spec.shape), dtype=np.float32)
-        for band_index, nodata in zip(dataset.indexes, dataset.nodatavals):
+        for band_index, nodata in zip(dataset.indexes, _exact_nodatavals(dataset)):
             band = dataset.read(band_index, masked=True)
             values = band.astype(np.float32, copy=False).filled(np.nan)
             # An explicit band mask can take precedence over the NoData mask.
@@ -49,6 +52,27 @@ def read_spectral_cube(path: str | Path, grid) -> np.ndarray:
                 values[band.data == nodata] = np.nan
             cube[band_index - 1] = values
     return cube
+
+
+def _exact_nodatavals(dataset):
+    """Return per-band NoData, preserving 64-bit integers from GDAL's VRT."""
+    fallback = list(dataset.nodatavals)
+    dtypes = [np.dtype(dtype) for dtype in dataset.dtypes]
+    if not any(dtype.name in ("int64", "uint64") for dtype in dtypes):
+        return fallback
+    with MemoryFile(ext=".vrt") as vrt:
+        copy_raster(dataset, vrt.name, driver="VRT")
+        root = ElementTree.fromstring(vrt.read())
+    for index, (band, dtype) in enumerate(zip(root.findall("VRTRasterBand"), dtypes)):
+        if index >= len(fallback) or dtype.name not in ("int64", "uint64"):
+            continue
+        text = band.findtext("NoDataValue")
+        if text is not None:
+            try:
+                fallback[index] = int(text)
+            except ValueError:
+                pass
+    return fallback
 
 
 def _validate_spatial_grid(grid) -> None:

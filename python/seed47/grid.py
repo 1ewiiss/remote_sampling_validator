@@ -80,13 +80,18 @@ class EvaluationGrid:
 
 def _read_nodata(dataset, dtype: np.dtype) -> int | float | None:
     nodata = dataset.nodata
-    if dtype.name in ("int64", "uint64") and nodata is not None and abs(nodata) >= 2**53:
-        # Rasterio exposes NoData as a double. GDAL's VRT keeps the exact
-        # 64-bit integer needed when a separate band mask is also present.
+    if dtype.name in ("int64", "uint64"):
+        # Rasterio exposes NoData as a double. For 64-bit integers it can
+        # round the value or even return None, while GDAL's VRT keeps the
+        # exact metadata needed when a separate band mask is also present.
         with MemoryFile(ext=".vrt") as vrt:
             copy_raster(dataset, vrt.name, driver="VRT")
             exact = ElementTree.fromstring(vrt.read()).findtext("VRTRasterBand/NoDataValue")
-        return int(exact)
+        if exact is not None:
+            try:
+                return int(exact)
+            except ValueError:
+                pass
     return nodata
 
 

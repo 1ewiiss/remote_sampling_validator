@@ -126,6 +126,26 @@ class EvaluationGridTests(unittest.TestCase):
         np.testing.assert_array_equal(grid.valid_mask, [[True, True, False]])
         np.testing.assert_array_equal(grid.product, product[0, :2])
 
+    def test_max_uint64_nodata_with_explicit_mask(self):
+        nodata = 2**64 - 1
+        product = np.array([[0, nodata - 1, nodata]], dtype=np.uint64)
+        self.write_tiff(product, mask=np.ones(product.shape, dtype=bool))
+        tagged_tiff = self.tiff.with_name("tagged-max.tif")
+
+        with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
+            with MemoryFile(ext=".vrt") as vrt:
+                copy_raster(self.tiff, vrt.name, driver="VRT")
+                metadata = ElementTree.fromstring(vrt.read())
+            band = metadata.find("VRTRasterBand")
+            ElementTree.SubElement(band, "NoDataValue").text = str(nodata)
+            with MemoryFile(ElementTree.tostring(metadata), ext=".vrt") as vrt:
+                copy_raster(vrt.name, tagged_tiff, driver="GTiff")
+
+        grid = read_evaluation_grid(tagged_tiff, {0, nodata - 1})
+        self.assertEqual(grid.source_nodata, nodata)
+        np.testing.assert_array_equal(grid.valid_mask, [[True, True, False]])
+        np.testing.assert_array_equal(grid.product, product[0, :2])
+
     def test_missing_crs(self):
         self.write_tiff(np.array([[0]], dtype=np.uint8), crs=None)
         with self.assertRaisesRegex(GridError, "source GeoTIFF is missing a CRS"):
