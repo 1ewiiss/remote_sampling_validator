@@ -251,11 +251,8 @@ void RemoteSamplingValidator::closeEvent(
 
 	auto* seed47 = findChild<sampling::Seed47Process*>();
 	if (property(kSeed47ClosePending).toBool()) {
-		if (seed47 != nullptr && seed47->IsRunning()) {
-			event->ignore();
-		} else {
-			event->accept();
-		}
+		// The queued close retries after the worker updates the project's dirty state.
+		event->ignore();
 		return;
 	}
 

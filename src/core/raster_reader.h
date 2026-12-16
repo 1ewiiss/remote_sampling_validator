@@ -102,11 +102,12 @@ public:
      */
     OperationResult GeoToPixel(double x, double y, double* column, double* row) const;
     /**
-     * @brief Reads a classified pixel and reports no-data without changing reader state.
+     * @brief Reads a classified pixel and writes its label on success.
+     * @return Failure for an invalid pixel or NoData.
      */
     OperationResult GetPixelValue(int column, int row, int* classified_label) const;
     /**
-     * @brief Reads a classified pixel and reports no-data without changing reader state.
+     * @brief Reads a classified pixel and reports missing or masked values.
      */
     OperationResult GetPixelValue(
         int column,
@@ -148,8 +149,8 @@ public:
 private:
     GDALDatasetH dataset_ = nullptr;
     GDALRasterBandH first_band_ = nullptr;
-    double first_band_no_data_value_ = 0.0;
-    bool first_band_has_no_data_ = false;
+    OperationResult ReadClassifiedSpan(
+        int column, int row, int count, int* labels, std::uint8_t* mask) const;
     mutable long long read_operation_count_ = 0;
     RasterInfo info_;
     RasterDisplayData display_data_;

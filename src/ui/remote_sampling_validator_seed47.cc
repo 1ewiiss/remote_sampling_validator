@@ -505,6 +505,7 @@ public:
         seed_->setPlaceholderText(tr("非负整数"));
         budget_ = AddField(parameter_form, tr("样点预算"), "seed47_budget");
         budget_->setPlaceholderText(tr("1–%1").arg(kMaxSeed47Budget));
+        budget_->setToolTip(tr("预算须覆盖全部非空抽样层。实际下限由图中的有效地类和风险分层决定。"));
         low_ = AddField(parameter_form, tr("低风险阈值"), "seed47_low");
         review_ = AddField(parameter_form, tr("高风险阈值"), "seed47_review");
         low_->setPlaceholderText(tr("0–1"));

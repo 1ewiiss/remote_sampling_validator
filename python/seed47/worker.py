@@ -246,6 +246,8 @@ def check_frozen_models(model_dir):
 
 
 def sample(request, progress):
+    from numpy import unique
+
     if __package__:
         from .grid import read_evaluation_grid
         from . import sampling
@@ -260,8 +262,14 @@ def sample(request, progress):
         else:
             import gee
 
+    budget, seed = request["budget"], request["seed"]
     try:
         grid = read_evaluation_grid(request["product_tiff"], request["legend_codes"])
+        if budget > grid.product.size:
+            raise OperationError("invalid_budget", "budget must not exceed the valid pixel count")
+        class_count = unique(grid.product).size
+        if budget < class_count:
+            raise OperationError("invalid_budget", f"样点预算至少为 {class_count}，以覆盖图中所有有效地类。")
         if from_gee:
             config = gee.GeeConfig.from_request(request.get("gee_config", {}))
             sampling._validate_spatial_grid(grid)
@@ -273,11 +281,8 @@ def sample(request, progress):
     except (OSError, ValueError) as error:
         raise OperationError("invalid_input", str(error)) from error
 
-    budget, seed = request["budget"], request["seed"]
     gee_metadata = {}
     if from_gee:
-        if budget > grid.product.size:
-            raise OperationError("invalid_budget", "budget must not exceed the valid pixel count")
         try:
             spectral, diagnostics = gee.fetch_spectral_cube(
                 grid, request["gee_project"], request["year"], config, progress=progress

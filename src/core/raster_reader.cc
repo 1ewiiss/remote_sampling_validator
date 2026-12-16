@@ -17,6 +17,27 @@
 namespace sampling {
 	namespace {
 
+        template <typename Value, typename NoData>
+        OperationResult DecodeClassifiedSpan(
+            const Value* raw, int count, NoData no_data, bool has_no_data,
+            int* labels, std::uint8_t* mask) {
+            for (int i = 0; i < count; ++i) {
+                const bool invalid = mask[i] == 0 || (has_no_data
+                    && (std::isnan(static_cast<double>(no_data))
+                        ? std::isnan(static_cast<double>(raw[i])) : raw[i] == no_data));
+                const double value = static_cast<double>(raw[i]);
+                const bool is_label = value >= std::numeric_limits<int>::min()
+                    && value <= std::numeric_limits<int>::max() && std::trunc(value) == value;
+                if (!invalid && !is_label) {
+                    return OperationResult::Fail(
+                        "Classification value must be an integer in the signed 32-bit range");
+                }
+                labels[i] = is_label ? static_cast<int>(value) : 0;
+                mask[i] = invalid ? 1 : 0;
+            }
+            return OperationResult::Ok();
+        }
+
 		std::array<double, 2> ApplyGeoTransform(const std::array<double, 6>& geo_transform, double first, double second) {
 			return {
 				geo_transform[0] + first * geo_transform[1] + second * geo_transform[2],
@@ -440,15 +461,11 @@ namespace sampling {
     RasterReader::RasterReader(RasterReader&& other) noexcept
         : dataset_(other.dataset_),
           first_band_(other.first_band_),
-          first_band_no_data_value_(other.first_band_no_data_value_),
-          first_band_has_no_data_(other.first_band_has_no_data_),
           read_operation_count_(other.read_operation_count_),
           info_(std::move(other.info_)),
           display_data_(std::move(other.display_data_)) {
         other.dataset_ = nullptr;
         other.first_band_ = nullptr;
-        other.first_band_no_data_value_ = 0.0;
-        other.first_band_has_no_data_ = false;
         other.read_operation_count_ = 0;
         other.info_ = RasterInfo();
         other.display_data_ = RasterDisplayData();
@@ -459,15 +476,11 @@ namespace sampling {
             Close();
             dataset_ = other.dataset_;
             first_band_ = other.first_band_;
-            first_band_no_data_value_ = other.first_band_no_data_value_;
-            first_band_has_no_data_ = other.first_band_has_no_data_;
             read_operation_count_ = other.read_operation_count_;
             info_ = std::move(other.info_);
             display_data_ = std::move(other.display_data_);
             other.dataset_ = nullptr;
             other.first_band_ = nullptr;
-            other.first_band_no_data_value_ = 0.0;
-            other.first_band_has_no_data_ = false;
             other.read_operation_count_ = 0;
             other.info_ = RasterInfo();
             other.display_data_ = RasterDisplayData();
@@ -546,9 +559,6 @@ namespace sampling {
 
 		next_info.data_type = first_band->GetRasterDataType();
 		next_info.data_type_name = QString::fromUtf8(GDALGetDataTypeName(next_info.data_type));
-		int first_band_has_no_data = 0;
-		const double first_band_no_data_value =
-			first_band->GetNoDataValue(&first_band_has_no_data);
 
         const char* projection =
             dataset->GetProjectionRef();
@@ -681,8 +691,6 @@ namespace sampling {
 
         info_ = std::move(next_info);
         first_band_ = first_band;
-        first_band_no_data_value_ = first_band_no_data_value;
-        first_band_has_no_data_ = first_band_has_no_data != 0;
         read_operation_count_ = 0;
         display_data_ =
             std::move(next_display_data);
@@ -698,8 +706,6 @@ namespace sampling {
         }
 
         first_band_ = nullptr;
-        first_band_no_data_value_ = 0.0;
-        first_band_has_no_data_ = false;
         read_operation_count_ = 0;
         info_ = RasterInfo();
         display_data_ = RasterDisplayData();
@@ -762,6 +768,10 @@ namespace sampling {
 			return OperationResult::Fail("Coordinate is not finite");
 		}
 
+		if (column < 0.0 || column >= info_.width || row < 0.0 || row >= info_.height) {
+			return OperationResult::Fail("Pixel coordinate is outside raster extent");
+		}
+
 		const int pixel_column = static_cast<int>(std::floor(column));
 		const int pixel_row = static_cast<int>(std::floor(row));
 		return GetPixelValue(pixel_column, pixel_row, classified_label);
@@ -771,15 +781,21 @@ namespace sampling {
         int column,
         int row,
         int* classified_label) const {
+        if (classified_label == nullptr) {
+            return OperationResult::Fail("Classification value output is null");
+        }
+
+        int value = 0;
         bool is_no_data = false;
         const OperationResult result =
-            GetPixelValue(column, row, classified_label, &is_no_data);
+            GetPixelValue(column, row, &value, &is_no_data);
         if (!result.ok) {
             return result;
         }
         if (is_no_data) {
             return OperationResult::Fail("Pixel is NoData");
         }
+        *classified_label = value;
         return result;
     }
 
@@ -798,52 +814,17 @@ namespace sampling {
             return OperationResult::Fail("Pixel coordinate is outside raster extent");
         }
 
-		GDALRasterBand* first_band = static_cast<GDALRasterBand*>(first_band_);
-		if (first_band == nullptr) {
-			return OperationResult::Fail("Cannot read first raster band");
-		}
-
-		int value = 0;
-		const CPLErr read_result = first_band->RasterIO(
-			GF_Read, column, row, 1, 1, &value, 1, 1, GDT_Int32, 0, 0, nullptr);
-		++read_operation_count_;
-		if (read_result != CE_None) {
-			return OperationResult::Fail("Cannot read raster pixel value");
-		}
-
-        if (is_no_data != nullptr) {
-            bool pixel_is_no_data = false;
-            if (first_band_has_no_data_) {
-                const bool integer_no_data = std::isfinite(first_band_no_data_value_)
-                                             && std::floor(first_band_no_data_value_)
-                                                    == first_band_no_data_value_
-                                             && first_band_no_data_value_
-                                                    >= std::numeric_limits<int>::min()
-                                             && first_band_no_data_value_
-                                                    <= std::numeric_limits<int>::max();
-                if (integer_no_data) {
-                    pixel_is_no_data = value == static_cast<int>(first_band_no_data_value_);
-                } else {
-                    double raw_value = 0.0;
-                    const CPLErr raw_read_result = first_band->RasterIO(
-                        GF_Read, column, row, 1, 1, &raw_value, 1, 1,
-                        GDT_Float64, 0, 0, nullptr);
-                    ++read_operation_count_;
-                    if (raw_read_result != CE_None) {
-                        return OperationResult::Fail(
-                            "Cannot read raster pixel for NoData detection");
-                    }
-                    pixel_is_no_data = std::isnan(first_band_no_data_value_)
-                                           ? std::isnan(raw_value)
-                                           : raw_value == first_band_no_data_value_;
-                }
+        int label = 0;
+        std::uint8_t no_data = 0;
+        const auto result = ReadClassifiedSpan(column, row, 1, &label, &no_data);
+        if (result.ok) {
+            *classified_label = label;
+            if (is_no_data != nullptr) {
+                *is_no_data = no_data != 0;
             }
-            *is_no_data = pixel_is_no_data;
         }
-
-		*classified_label = value;
-		return OperationResult::Ok();
-	}
+        return result;
+    }
 
     OperationResult RasterReader::ReadRow(
         int row,
@@ -860,54 +841,64 @@ namespace sampling {
         }
 
         std::vector<int> next_labels(static_cast<std::size_t>(info_.width));
-        std::vector<std::uint8_t> next_no_data(
-            static_cast<std::size_t>(info_.width), 0);
-        GDALRasterBand* first_band = static_cast<GDALRasterBand*>(first_band_);
-        const bool integer_no_data = first_band_has_no_data_
-                                     && std::isfinite(first_band_no_data_value_)
-                                     && std::floor(first_band_no_data_value_)
-                                            == first_band_no_data_value_
-                                     && first_band_no_data_value_
-                                            >= std::numeric_limits<int>::min()
-                                     && first_band_no_data_value_
-                                            <= std::numeric_limits<int>::max();
-        CPLErr read_result = CE_None;
-        if (!first_band_has_no_data_ || integer_no_data) {
-            read_result = first_band->RasterIO(
-                GF_Read, 0, row, info_.width, 1, next_labels.data(),
-                info_.width, 1, GDT_Int32, 0, 0, nullptr);
-            if (integer_no_data) {
-                const int no_data_label = static_cast<int>(first_band_no_data_value_);
-                for (int column = 0; column < info_.width; ++column) {
-                    next_no_data[static_cast<std::size_t>(column)] =
-                        next_labels[static_cast<std::size_t>(column)] == no_data_label;
-                }
+        std::vector<std::uint8_t> next_no_data(next_labels.size());
+        const auto result = ReadClassifiedSpan(
+            0, row, info_.width, next_labels.data(), next_no_data.data());
+        if (result.ok) {
+            *classified_labels = std::move(next_labels);
+            *is_no_data = std::move(next_no_data);
+        }
+        return result;
+    }
+
+    OperationResult RasterReader::ReadClassifiedSpan(
+        int column, int row, int count, int* labels, std::uint8_t* mask) const {
+        auto* band = static_cast<GDALRasterBand*>(first_band_);
+        if (band == nullptr) {
+            return OperationResult::Fail("Cannot read first raster band");
+        }
+        const GDALDataType type = band->GetRasterDataType();
+        if (GDALDataTypeIsComplex(type)) {
+            return OperationResult::Fail("Classification raster must contain real values");
+        }
+        std::fill_n(mask, count, 255);
+        if (!(band->GetMaskFlags() & GMF_ALL_VALID)) {
+            auto* mask_band = band->GetMaskBand();
+            if (mask_band == nullptr) {
+                return OperationResult::Fail("Cannot access raster validity mask");
             }
-        } else {
-            std::vector<double> raw_values(static_cast<std::size_t>(info_.width));
-            read_result = first_band->RasterIO(
-                GF_Read, 0, row, info_.width, 1, raw_values.data(),
-                info_.width, 1, GDT_Float64, 0, 0, nullptr);
-            if (read_result == CE_None) {
-                GDALCopyWords(
-                    raw_values.data(), GDT_Float64, sizeof(double),
-                    next_labels.data(), GDT_Int32, sizeof(int), info_.width);
-                for (int column = 0; column < info_.width; ++column) {
-                    const double value = raw_values[static_cast<std::size_t>(column)];
-                    next_no_data[static_cast<std::size_t>(column)] =
-                        std::isnan(first_band_no_data_value_)
-                            ? std::isnan(value)
-                            : value == first_band_no_data_value_;
-                }
+            ++read_operation_count_;
+            if (mask_band->RasterIO(GF_Read, column, row, count, 1,
+                    mask, count, 1, GDT_Byte, 0, 0, nullptr) != CE_None) {
+                return OperationResult::Fail("Cannot read raster validity mask");
             }
         }
-        ++read_operation_count_;
-        if (read_result != CE_None) {
-            return OperationResult::Fail("Cannot read raster row values");
+
+        const auto read = [&](auto* raw, GDALDataType buffer_type, auto no_data, bool has_no_data) {
+            ++read_operation_count_;
+            if (band->RasterIO(GF_Read, column, row, count, 1,
+                    raw, count, 1, buffer_type, 0, 0, nullptr) != CE_None) {
+                return OperationResult::Fail("Cannot read raster classification values");
+            }
+            return DecodeClassifiedSpan(raw, count, no_data, has_no_data, labels, mask);
+        };
+        int has_no_data = 0;
+        if (type == GDT_Int64) {
+            const auto no_data = band->GetNoDataValueAsInt64(&has_no_data);
+            std::vector<std::int64_t> raw(count);
+            return read(raw.data(), GDT_Int64, no_data, has_no_data != 0);
         }
-        *classified_labels = std::move(next_labels);
-        *is_no_data = std::move(next_no_data);
-        return OperationResult::Ok();
+        if (type == GDT_UInt64) {
+            const auto no_data = band->GetNoDataValueAsUInt64(&has_no_data);
+            std::vector<std::uint64_t> raw(count);
+            return read(raw.data(), GDT_UInt64, no_data, has_no_data != 0);
+        }
+        const double no_data = band->GetNoDataValue(&has_no_data);
+        if (!GDALDataTypeIsConversionLossy(type, GDT_Int32)) {
+            return read(labels, GDT_Int32, no_data, has_no_data != 0);
+        }
+        std::vector<double> raw(count);
+        return read(raw.data(), GDT_Float64, no_data, has_no_data != 0);
     }
 
     void RasterReader::ResetReadOperationCount() const {

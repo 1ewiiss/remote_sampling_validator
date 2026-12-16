@@ -1,14 +1,17 @@
-"""Seed 47 worker fixtures for report metadata and failure progress."""
+"""Seed 47 worker fixtures for request validation, reports and failure progress."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from python.seed47 import worker
+import numpy as np
+
+from python.seed47 import gee, grid, sampling, worker
 
 
 def accuracy_request(output_dir: Path, *, input_fingerprints):
@@ -114,6 +117,35 @@ def run_worker(request: dict, root: Path):
             code = worker.main()
     events = [json.loads(line) for line in stdout.getvalue().splitlines() if line]
     return code, events, stderr.getvalue()
+
+
+class WorkerSamplingTests(unittest.TestCase):
+    def test_impossible_budget_fails_before_spectral_reads_or_model_loading(self):
+        product = SimpleNamespace(product=np.array([1, 2, 2]))
+        for operation in (worker.SAMPLE_LOCAL, worker.SAMPLE_GEE):
+            for budget in (1, 4):
+                with self.subTest(operation=operation, budget=budget), TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    output = root / "output"
+                    request = {
+                        "protocol_version": 1, "operation": operation, "job_id": "job",
+                        "run_id": "run", "output_dir": str(output), "model_dir": str(root),
+                        "product_tiff": str(root / "product.tif"),
+                        "spectral_tiff": str(root / "spectral.tif"), "gee_project": "example",
+                        "year": 2018, "legend_codes": [1, 2, 3], "seed": 47, "budget": budget,
+                    }
+                    with mock.patch.object(grid, "read_evaluation_grid", return_value=product), \
+                         mock.patch.object(sampling, "open_spectral_raster") as open_spectral, \
+                         mock.patch.object(gee, "fetch_spectral_cube") as fetch_spectral, \
+                         mock.patch.object(worker, "open_frozen_models") as open_models:
+                        code, events, stderr = run_worker(request, root)
+                    self.assertEqual(code, 1, stderr)
+                    self.assertEqual(events[-1]["status"], "failed")
+                    self.assertEqual(events[-1]["error_code"], "invalid_budget")
+                    self.assertFalse(output.exists())
+                    open_spectral.assert_not_called()
+                    fetch_spectral.assert_not_called()
+                    open_models.assert_not_called()
 
 
 class WorkerReportTests(unittest.TestCase):
