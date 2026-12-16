@@ -40,7 +40,7 @@ OperationResult SamplingEngine::BuildSample(
     double y,
     int sample_id,
     SamplingMethod method,
-    Sample* sample) const {
+    std::optional<Sample>* sample) const {
     if (sample == nullptr) {
         return OperationResult::Fail("Sample output is null");
     }
@@ -56,6 +56,12 @@ OperationResult SamplingEngine::BuildSample(
         return OperationResult::Fail("Sample coordinate is not finite");
     }
 
+    const RasterInfo& raster = raster_reader_->info();
+    if (column < 0.0 || column >= raster.width || row < 0.0 || row >= raster.height) {
+        sample->reset();
+        return OperationResult::Ok();
+    }
+
     int classified_label = -1;
     bool is_no_data = false;
     value_result = raster_reader_->GetPixelValue(
@@ -67,7 +73,8 @@ OperationResult SamplingEngine::BuildSample(
         return value_result;
     }
     if (is_no_data) {
-        return OperationResult::Fail("Sample coordinate falls on a NoData pixel");
+        sample->reset();
+        return OperationResult::Ok();
     }
 
     Sample next_sample;

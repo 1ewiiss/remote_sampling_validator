@@ -20,8 +20,13 @@ namespace sampling {
         template <typename Value, typename NoData>
         OperationResult DecodeClassifiedSpan(
             const Value* raw, int count, NoData no_data, bool has_no_data,
-            int* labels, std::uint8_t* mask) {
+            const std::uint8_t* included, int* labels, std::uint8_t* mask) {
             for (int i = 0; i < count; ++i) {
+                if (included != nullptr && included[i] == 0) {
+                    labels[i] = 0;
+                    mask[i] = 1;
+                    continue;
+                }
                 const bool invalid = mask[i] == 0 || (has_no_data
                     && (std::isnan(static_cast<double>(no_data))
                         ? std::isnan(static_cast<double>(raw[i])) : raw[i] == no_data));
@@ -816,7 +821,7 @@ namespace sampling {
 
         int label = 0;
         std::uint8_t no_data = 0;
-        const auto result = ReadClassifiedSpan(column, row, 1, &label, &no_data);
+        const auto result = ReadClassifiedSpan(column, row, 1, nullptr, &label, &no_data);
         if (result.ok) {
             *classified_label = label;
             if (is_no_data != nullptr) {
@@ -830,6 +835,12 @@ namespace sampling {
         int row,
         std::vector<int>* classified_labels,
         std::vector<std::uint8_t>* is_no_data) const {
+        return ReadRowWindow(0, row, info_.width, nullptr, classified_labels, is_no_data);
+    }
+
+    OperationResult RasterReader::ReadRowWindow(
+        int column, int row, int count, const std::uint8_t* included,
+        std::vector<int>* classified_labels, std::vector<std::uint8_t>* is_no_data) const {
         if (dataset_ == nullptr || first_band_ == nullptr) {
             return OperationResult::Fail("Raster is not open");
         }
@@ -840,10 +851,14 @@ namespace sampling {
             return OperationResult::Fail("Raster row is outside raster extent");
         }
 
-        std::vector<int> next_labels(static_cast<std::size_t>(info_.width));
+        if (column < 0 || column >= info_.width || count <= 0 || count > info_.width - column) {
+            return OperationResult::Fail("Raster row window is outside raster extent");
+        }
+
+        std::vector<int> next_labels(static_cast<std::size_t>(count));
         std::vector<std::uint8_t> next_no_data(next_labels.size());
         const auto result = ReadClassifiedSpan(
-            0, row, info_.width, next_labels.data(), next_no_data.data());
+            column, row, count, included, next_labels.data(), next_no_data.data());
         if (result.ok) {
             *classified_labels = std::move(next_labels);
             *is_no_data = std::move(next_no_data);
@@ -852,7 +867,8 @@ namespace sampling {
     }
 
     OperationResult RasterReader::ReadClassifiedSpan(
-        int column, int row, int count, int* labels, std::uint8_t* mask) const {
+        int column, int row, int count, const std::uint8_t* included,
+        int* labels, std::uint8_t* mask) const {
         auto* band = static_cast<GDALRasterBand*>(first_band_);
         if (band == nullptr) {
             return OperationResult::Fail("Cannot read first raster band");
@@ -880,7 +896,7 @@ namespace sampling {
                     raw, count, 1, buffer_type, 0, 0, nullptr) != CE_None) {
                 return OperationResult::Fail("Cannot read raster classification values");
             }
-            return DecodeClassifiedSpan(raw, count, no_data, has_no_data, labels, mask);
+            return DecodeClassifiedSpan(raw, count, no_data, has_no_data, included, labels, mask);
         };
         int has_no_data = 0;
         if (type == GDT_Int64) {

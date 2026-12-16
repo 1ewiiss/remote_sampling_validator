@@ -282,19 +282,20 @@ def sample(request, progress):
         raise OperationError("invalid_input", str(error)) from error
 
     gee_metadata = {}
-    if from_gee:
-        try:
-            spectral, diagnostics = gee.fetch_spectral_cube(
-                grid, request["gee_project"], request["year"], config, progress=progress
-            )
-        except gee.GeeError as error:
-            raise OperationError(error.code, str(error)) from error
-        gee_metadata["gee"] = diagnostics
-        progress("b_risk", 70)
     with open_frozen_models(Path(request["model_dir"])) as (inference, metadata):
         max_budget = min(grid.product.size, max(inference["TRAINING_BUDGETS"]))
         if budget > max_budget:
             raise OperationError("invalid_budget", f"budget must not exceed {max_budget}")
+
+        if from_gee:
+            try:
+                spectral, diagnostics = gee.fetch_spectral_cube(
+                    grid, request["gee_project"], request["year"], config, progress=progress
+                )
+            except gee.GeeError as error:
+                raise OperationError(error.code, str(error)) from error
+            gee_metadata["gee"] = diagnostics
+            progress("b_risk", 70)
 
         from risk_b.features import spatial_features
 

@@ -57,15 +57,18 @@ OperationResult SimpleRandomSampling::Generate(QVector<Sample>* samples) const {
             continue;
         }
 
-        Sample sample;
+        std::optional<Sample> sample;
         const OperationResult sample_result = BuildSample(
             x,
             y,
             generated_samples.size() + 1,
             SamplingMethod::kSimpleRandom,
             &sample);
-        if (sample_result.ok) {
-            generated_samples.push_back(sample);
+        if (!sample_result.ok) {
+            return sample_result;
+        }
+        if (sample) {
+            generated_samples.push_back(std::move(*sample));
         }
     }
 

@@ -63,7 +63,6 @@ OperationResult CountCandidates(
 
     const RasterInfo& info = raster_reader.info();
     const int column_min = roi_mask.column_offset;
-    const int column_max = roi_mask.column_offset + roi_mask.width - 1;
     const int row_min = roi_mask.row_offset;
     const int row_max = roi_mask.row_offset + roi_mask.height - 1;
     const double origin_x = info.geo_transform[0];
@@ -81,8 +80,10 @@ OperationResult CountCandidates(
         if (cancellation && cancellation()) {
             return OperationResult::Fail("Sampling cancelled");
         }
-        OperationResult result = raster_reader.ReadRow(
-            row, &row_labels, &row_no_data);
+        const auto* included = roi_mask.data.data()
+            + static_cast<std::size_t>(row - row_min) * roi_mask.width;
+        OperationResult result = raster_reader.ReadRowWindow(
+            column_min, row, roi_mask.width, included, &row_labels, &row_no_data);
         if (!result.ok) {
             return result;
         }
@@ -92,17 +93,12 @@ OperationResult CountCandidates(
         double x = origin_x
                    + (static_cast<double>(column_min) + 0.5) * pixel_width
                    + (static_cast<double>(row) + 0.5) * row_shear_x;
-        for (int column = column_min; column <= column_max;
-             ++column, x += pixel_width, y += column_shear_y) {
-            if (!roi_mask.IsInside(column, row)) {
+        for (int index = 0; index < roi_mask.width;
+             ++index, x += pixel_width, y += column_shear_y) {
+            if (row_no_data[index] != 0) {
                 continue;
             }
-
-            if (row_no_data[static_cast<std::size_t>(column)] != 0) {
-                continue;
-            }
-            const int classified_label =
-                row_labels[static_cast<std::size_t>(column)];
+            const int classified_label = row_labels[index];
             const QString stratum_id = ResolveStratumId(
                 mode, classified_label, strata_layer, x, y);
             if (stratum_id.isEmpty()) {
@@ -364,7 +360,6 @@ OperationResult StratifiedSampling::GenerateWithAllocations(
 
     const RasterInfo& info = raster_reader_->info();
     const int column_min = roi_mask.column_offset;
-    const int column_max = roi_mask.column_offset + roi_mask.width - 1;
     const int row_min = roi_mask.row_offset;
     const int row_max = roi_mask.row_offset + roi_mask.height - 1;
     const double origin_x = info.geo_transform[0];
@@ -380,7 +375,10 @@ OperationResult StratifiedSampling::GenerateWithAllocations(
         if (IsCancellationRequested()) {
             return OperationResult::Fail("Sampling cancelled");
         }
-        result = raster_reader_->ReadRow(row, &row_labels, &row_no_data);
+        const auto* included = roi_mask.data.data()
+            + static_cast<std::size_t>(row - row_min) * roi_mask.width;
+        result = raster_reader_->ReadRowWindow(
+            column_min, row, roi_mask.width, included, &row_labels, &row_no_data);
         if (!result.ok) {
             return result;
         }
@@ -390,17 +388,12 @@ OperationResult StratifiedSampling::GenerateWithAllocations(
         double x = origin_x
                    + (static_cast<double>(column_min) + 0.5) * pixel_width
                    + (static_cast<double>(row) + 0.5) * row_shear_x;
-        for (int column = column_min; column <= column_max;
-             ++column, x += pixel_width, y += column_shear_y) {
-            if (!roi_mask.IsInside(column, row)) {
+        for (int index = 0; index < roi_mask.width;
+             ++index, x += pixel_width, y += column_shear_y) {
+            if (row_no_data[index] != 0) {
                 continue;
             }
-
-            if (row_no_data[static_cast<std::size_t>(column)] != 0) {
-                continue;
-            }
-            const int classified_label =
-                row_labels[static_cast<std::size_t>(column)];
+            const int classified_label = row_labels[index];
             const QString stratum_id = ResolveStratumId(
                 parameters_.mode, classified_label, strata_layer_, x, y);
             const auto reservoir_iterator = reservoirs.find(stratum_id);
@@ -439,7 +432,7 @@ OperationResult StratifiedSampling::GenerateWithAllocations(
             return OperationResult::Fail("A stratum has fewer candidates than its allocation");
         }
         for (const Candidate& candidate : reservoir.candidates) {
-            Sample sample;
+            std::optional<Sample> sample;
             result = BuildSample(
                 candidate.x,
                 candidate.y,
@@ -449,8 +442,11 @@ OperationResult StratifiedSampling::GenerateWithAllocations(
             if (!result.ok) {
                 return result;
             }
-            sample.stratum_id = candidate.stratum_id;
-            generated_samples.push_back(std::move(sample));
+            if (!sample) {
+                return OperationResult::Fail("A selected stratum pixel is no longer valid");
+            }
+            sample->stratum_id = candidate.stratum_id;
+            generated_samples.push_back(std::move(*sample));
         }
     }
     if (generated_samples.size() != parameters_.sample_count) {

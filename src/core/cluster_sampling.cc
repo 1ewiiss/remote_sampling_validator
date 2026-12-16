@@ -114,15 +114,18 @@ OperationResult ClusterSampling::Generate(QVector<Sample>* samples) const {
                 || !roi_reader_->Contains(x, y)) {
                 continue;
             }
-            Sample sample;
+            std::optional<Sample> sample;
             result = BuildSample(
                 x, y, generated_samples.size() + cluster_samples.size() + 1,
                 SamplingMethod::kCluster, &sample);
             if (!result.ok) {
+                return result;
+            }
+            if (!sample) {
                 continue;
             }
-            sample.cluster_id = cluster_id;
-            cluster_samples.push_back(std::move(sample));
+            sample->cluster_id = cluster_id;
+            cluster_samples.push_back(std::move(*sample));
             ++cluster_sample_count;
         }
         if (cluster_sample_count == parameters_.samples_per_cluster) {

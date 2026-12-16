@@ -2,6 +2,7 @@
 #define SRC_CORE_SAMPLING_ENGINE_H_
 
 #include <functional>
+#include <optional>
 
 #include <QVector>
 
@@ -63,9 +64,9 @@ protected:
      * @param y Y coordinate in the shared raster/ROI CRS.
      * @param sample_id Positive identifier assigned to the sample.
      * @param method Sampling method stored in the sample.
-     * @param sample Receives a value only when coordinate conversion and raster
-     *        lookup succeed and the pixel is not NoData; must be non-null.
-     * @return Success with a classified sample, or failure with @p sample unchanged.
+     * @param sample Receives a classified sample or an empty value for an
+     *        out-of-raster or NoData point.
+     * @return Failure for coordinate conversion or raster errors, leaving @p sample unchanged.
      * @thread_safety Call only on the thread owning @c raster_reader_.
      */
     OperationResult BuildSample(
@@ -73,7 +74,7 @@ protected:
         double y,
         int sample_id,
         SamplingMethod method,
-        Sample* sample) const;
+        std::optional<Sample>* sample) const;
 
     const RasterReader* raster_reader_ = nullptr;
     const VectorReader* roi_reader_ = nullptr;

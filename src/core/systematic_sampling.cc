@@ -8,11 +8,11 @@
 namespace sampling {
 namespace {
 
-long long GridCoordinateCount(double start, double maximum, double spacing) {
+double GridCoordinateCount(double start, double maximum, double spacing) {
     if (start > maximum) {
-        return 0;
+        return 0.0;
     }
-    return static_cast<long long>(std::floor((maximum - start) / spacing)) + 1;
+    return std::floor((maximum - start) / spacing) + 1.0;
 }
 
 }  // namespace
@@ -55,17 +55,17 @@ OperationResult SystematicSampling::Generate(QVector<Sample>* samples) const {
     const VectorExtent& extent = roi_reader_->info().extent;
     const double start_x = extent.min_x + offset_x;
     const double start_y = extent.min_y + offset_y;
-    const long long column_count = GridCoordinateCount(start_x, extent.max_x, parameters_.spacing_x);
-    const long long row_count = GridCoordinateCount(start_y, extent.max_y, parameters_.spacing_y);
-    if (column_count <= 0 || row_count <= 0) {
+    const double columns = GridCoordinateCount(start_x, extent.max_x, parameters_.spacing_x);
+    const double rows = GridCoordinateCount(start_y, extent.max_y, parameters_.spacing_y);
+    if (columns <= 0 || rows <= 0) {
         return OperationResult::Fail("Systematic grid contains no positions");
     }
-    if (column_count > kMaximumGridPointCount
-        || row_count > kMaximumGridPointCount
-        || column_count * row_count > kMaximumGridPointCount) {
+    if (!std::isfinite(columns) || !std::isfinite(rows) || columns * rows > kMaximumGridPointCount) {
         return OperationResult::Fail("Systematic grid exceeds the ten-million-position limit");
     }
 
+    const auto column_count = static_cast<long long>(columns);
+    const auto row_count = static_cast<long long>(rows);
     QVector<Sample> generated_samples;
     for (long long row = 0; row < row_count; ++row) {
         if (IsCancellationRequested()) {
@@ -80,15 +80,18 @@ OperationResult SystematicSampling::Generate(QVector<Sample>* samples) const {
             if (!roi_reader_->Contains(x, y)) {
                 continue;
             }
-            Sample sample;
+            std::optional<Sample> sample;
             const OperationResult sample_result = BuildSample(
                 x,
                 y,
                 generated_samples.size() + 1,
                 SamplingMethod::kSystematic,
                 &sample);
-            if (sample_result.ok) {
-                generated_samples.push_back(sample);
+            if (!sample_result.ok) {
+                return sample_result;
+            }
+            if (sample) {
+                generated_samples.push_back(std::move(*sample));
             }
         }
     }

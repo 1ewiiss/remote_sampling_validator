@@ -1,6 +1,6 @@
 """Seed 47 worker fixtures for request validation, reports and failure progress."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -146,6 +146,33 @@ class WorkerSamplingTests(unittest.TestCase):
                     open_spectral.assert_not_called()
                     fetch_spectral.assert_not_called()
                     open_models.assert_not_called()
+
+
+    def test_budget_above_model_cap_fails_before_gee_download(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "output"
+            request = {
+                "protocol_version": 1, "operation": worker.SAMPLE_GEE, "job_id": "job",
+                "run_id": "run", "output_dir": str(output), "model_dir": str(root),
+                "product_tiff": str(root / "product.tif"), "gee_project": "example",
+                "year": 2018, "legend_codes": [1], "seed": 47, "budget": 801,
+            }
+            product = SimpleNamespace(product=np.ones(1000, dtype=np.int32))
+            inference = {"TRAINING_BUDGETS": (50, 100, 200, 400, 800)}
+            with (
+                mock.patch.object(grid, "read_evaluation_grid", return_value=product),
+                mock.patch.object(sampling, "_validate_spatial_grid"),
+                mock.patch.object(gee, "fetch_spectral_cube") as fetch_spectral,
+                mock.patch.object(worker, "open_frozen_models", return_value=nullcontext((inference, {}))),
+            ):
+                code, events, stderr = run_worker(request, root)
+
+            self.assertEqual(code, 1, stderr)
+            self.assertEqual(events[-1]["error_code"], "invalid_budget")
+            self.assertIn("800", stderr)
+            fetch_spectral.assert_not_called()
+            self.assertFalse(output.exists())
 
 
 class WorkerReportTests(unittest.TestCase):

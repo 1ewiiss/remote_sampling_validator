@@ -1003,6 +1003,9 @@ OperationResult VectorReader::BuildPixelMask(
             double column = 0.0;
             double row = 0.0;
             to_pixel(x, y, &column, &row);
+            if (!std::isfinite(column) || !std::isfinite(row)) {
+                return OperationResult::Fail("Study-area bounds do not map to finite pixel coordinates");
+            }
             min_column = std::min(min_column, column);
             max_column = std::max(max_column, column);
             min_row = std::min(min_row, row);
@@ -1010,19 +1013,19 @@ OperationResult VectorReader::BuildPixelMask(
         }
     }
 
-    const int column_min = std::max(
-        0, static_cast<int>(std::floor(min_column)));
-    const int column_max = std::min(
-        raster_info.width - 1, static_cast<int>(std::ceil(max_column)));
-    const int row_min = std::max(
-        0, static_cast<int>(std::floor(min_row)));
-    const int row_max = std::min(
-        raster_info.height - 1, static_cast<int>(std::ceil(max_row)));
-    if (column_min > column_max || row_min > row_max) {
+    const double clipped_min_column = std::max(0.0, std::floor(min_column));
+    const double clipped_max_column = std::min(double(raster_info.width - 1), std::ceil(max_column));
+    const double clipped_min_row = std::max(0.0, std::floor(min_row));
+    const double clipped_max_row = std::min(double(raster_info.height - 1), std::ceil(max_row));
+    if (clipped_min_column > clipped_max_column || clipped_min_row > clipped_max_row) {
         *mask = PixelMask();
         return OperationResult::Ok("Study area is outside the raster");
     }
 
+    const int column_min = static_cast<int>(clipped_min_column);
+    const int column_max = static_cast<int>(clipped_max_column);
+    const int row_min = static_cast<int>(clipped_min_row);
+    const int row_max = static_cast<int>(clipped_max_row);
     const int mask_width = column_max - column_min + 1;
     const int mask_height = row_max - row_min + 1;
     const std::array<double, 6>& raster_gt = raster_info.geo_transform;

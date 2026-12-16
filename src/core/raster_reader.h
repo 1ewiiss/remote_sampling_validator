@@ -124,6 +124,15 @@ public:
         int row,
         std::vector<int>* classified_labels,
         std::vector<std::uint8_t>* is_no_data) const;
+    /**
+     * @brief Reads a row window, validating only pixels selected by @p included.
+     * @param included Optional mask of @p count bytes, with zero for excluded pixels.
+     * @param classified_labels Receives window-relative labels on success.
+     * @param is_no_data Receives one byte per label, nonzero for NoData or excluded pixels.
+     */
+    OperationResult ReadRowWindow(
+        int column, int row, int count, const std::uint8_t* included,
+        std::vector<int>* classified_labels, std::vector<std::uint8_t>* is_no_data) const;
     /** @brief Resets the diagnostic count of RasterIO calls made by value reads. */
     void ResetReadOperationCount() const;
     /** @brief Returns RasterIO calls made by value reads since the last reset. */
@@ -150,7 +159,8 @@ private:
     GDALDatasetH dataset_ = nullptr;
     GDALRasterBandH first_band_ = nullptr;
     OperationResult ReadClassifiedSpan(
-        int column, int row, int count, int* labels, std::uint8_t* mask) const;
+        int column, int row, int count, const std::uint8_t* included,
+        int* labels, std::uint8_t* mask) const;
     mutable long long read_operation_count_ = 0;
     RasterInfo info_;
     RasterDisplayData display_data_;
