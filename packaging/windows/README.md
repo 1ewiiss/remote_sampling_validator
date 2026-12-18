@@ -1,6 +1,6 @@
 # Windows x64 构建与发布
 
-已有便携包时，直接从完整发布目录双击 `Start-Seed47.cmd`。评估和报告的操作见 [Seed 47 桌面使用与手测](../../src/docs/seed47_desktop_guide.md)。
+已有便携包时，直接从完整发布目录双击 `Start-Seed47.cmd`。桌面操作见 [传统抽样、样本精度评估与批处理使用指南](../../src/docs/desktop_guide.md) 和 [土地覆盖精度评估桌面指南](../../src/docs/seed47_desktop_guide.md)。
 
 ## 从源码构建
 
@@ -12,6 +12,19 @@
    ```
 
 3. 打开 [解决方案](../../remote_sampling_validator.slnx)，生成 `Release|x64`。若 vcpkg 安装位置与工程默认值不同，在本机构建设置中指定 `VcpkgRoot`。保留 `VcpkgApplocalDeps`，让依赖 DLL 与 `remote_sampling_validator.exe` 一起输出。
+
+## 运行传统抽样和批处理回归
+
+在已加载 x64 MSVC v142 环境的 PowerShell 中，从仓库根目录执行。按本机安装位置调整 Qt 路径，测试输出使用独立目录。
+
+```powershell
+.\tests\fixtures\legacy_sampling\run.ps1 `
+    -QtRoot 'C:\Qt\5.15.2\msvc2019_64' `
+    -VcpkgTripletDirectory '.\vcpkg_installed\x64-windows-v142' `
+    -OutputDirectory ("out/regression-" + (Get-Date -Format yyyyMMdd-HHmmss))
+```
+
+回归覆盖传统抽样错误传播、NoData 和掩膜、批处理 CSV 统计、输入输出冲突、Shapefile 组件及 GeoPackage 回退保护。桌面验收时，请在独立副本中重开工程，只切换页签再关闭，确认不出现未保存提示。将同一份 CSV 的报告任务在新工程中指向已使用的输出目录，核对默认取消保留旧报告、明确确认后才替换。
 
 ## 制作便携包
 
@@ -35,5 +48,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/Stage-Seed
 ## 部署和验收
 
 - 复制整个发布目录到目标 Windows x64 机器，用 `Start-Seed47.cmd` 启动。它会定位包内的 `runtime/python`、`python/seed47` 和 `models/Seed47_Model_Handoff`。
-- 用匹配的两份 TIFF 跑一遍本地评估、导出解译包、回填、生成报告和重开工程。需要复现演示样例时，按桌面指南里的参数和预期结果核对。
-- 工程、解译包和报告可以保存到单独的工作目录。模型权重按授权范围分发，验收数据及 GEE 凭证由使用者在本地保管。
+- 在 **土地覆盖精度评估** 页选择匹配的两份 TIFF，依次验证 **生成评估样点**、**导出样点解译包…**、**导入解译结果…** 和 **生成精度报告…**，再保存并重开任务。需要复现演示样例时，按桌面指南里的参数和预期结果核对。
+- 工程、样点解译包和报告可以保存到单独的工作目录。模型权重按授权范围分发，验收数据及 GEE 凭证由使用者在本地保管。

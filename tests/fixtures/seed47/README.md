@@ -20,4 +20,4 @@ python -B python/seed47/worker.py --request tests/fixtures/seed47/request.json
 python -B -m unittest discover -s tests/fixtures/seed47 -p "test_*.py" -v
 ```
 
-测试会在临时目录生成小型 GeoTIFF，覆盖有效像元掩膜、NoData（含 64 位整数）、合法编码 0、坐标与重投影，并检查精度报告和 worker 写入失败进度。真实模型、离线光谱和桌面验收见 [Seed 47 桌面使用与手测](../../../src/docs/seed47_desktop_guide.md)。
+测试会在临时目录生成小型 GeoTIFF，覆盖有效像元掩膜、NoData（含 64 位整数）、合法编码 0、坐标与重投影，并检查精度报告和 worker 写入失败进度。真实模型、离线光谱和桌面验收见 [土地覆盖精度评估桌面指南](../../../src/docs/seed47_desktop_guide.md)。
