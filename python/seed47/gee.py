@@ -1,8 +1,10 @@
 """Fetch Sentinel-2 L1C spectra aligned to a Seed 47 evaluation grid."""
 
+from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, fields
 from http.client import IncompleteRead
 import math
+import sys
 import time
 
 
@@ -179,6 +181,56 @@ def _failure_kind(error):
     return "other"
 
 
+def _login_required(error):
+    """Distinguish missing/expired credentials from a project permission error."""
+    original = error
+    text = str(error).lower()
+    while error is not None:
+        status = getattr(getattr(error, "resp", None), "status", None)
+        if status in (401, 403):
+            return status == 401
+        error = error.__cause__ or error.__context__
+    if _failure_kind(original) == "auth":
+        return True
+    return any(token in text for token in
+               ("authoriz", "authenticat", "credential", "oauth", "refresh token"))
+
+
+def _initialize_ee(ee, project, http_transport, progress):
+    def initialize():
+        with redirect_stdout(sys.stderr):
+            ee.Initialize(project=project, http_transport=http_transport)
+
+    try:
+        initialize()
+        return
+    except Exception as error:
+        kind = _failure_kind(error)
+        if kind == "transient":
+            raise GeeError("gee_initialize_failed", "连接 GEE 失败，请检查网络后重试。") from error
+        if not _login_required(error):
+            raise GeeError(
+                "gee_auth_failed",
+                "GEE 项目没有访问权限，请检查项目 ID 及项目权限。",
+            ) from error
+
+    progress("gee_auth", 12)
+    try:
+        with redirect_stdout(sys.stderr):
+            ee.Authenticate(auth_mode="localhost")
+    except Exception as error:
+        raise GeeError("gee_auth_failed", "GEE 登录未完成，请完成浏览器授权后重试。") from error
+    try:
+        initialize()
+    except Exception as error:
+        if _failure_kind(error) == "transient":
+            raise GeeError("gee_initialize_failed", "登录成功但连接 GEE 失败，请检查网络后重试。") from error
+        raise GeeError(
+            "gee_auth_failed",
+            "GEE 授权后仍无法访问项目，请检查项目 ID、权限和 Earth Engine API。",
+        ) from error
+
+
 def _download_window(ee, request, spec, transform, row, col, height, width):
     from rasterio.errors import RasterioIOError
 
@@ -212,11 +264,11 @@ def fetch_spectral_cube(grid, project, year, config, *, progress):
     progress("gee_initialize", 10)
     try:
         ee.data.setMaxRetries(0)  # Bound the attempts at the window level.
-        ee.Initialize(project=project, http_transport=httplib2.Http(timeout=TIMEOUT_SECONDS))
+        _initialize_ee(ee, project, httplib2.Http(timeout=TIMEOUT_SECONDS), progress)
     except Exception as error:
-        if _failure_kind(error) == "transient":
-            raise GeeError("gee_initialize_failed", "连接 GEE 失败，无法初始化项目。") from error
-        raise GeeError("gee_auth_failed", "无法初始化 GEE 项目，请检查本机认证、项目权限和 Earth Engine API。") from error
+        if isinstance(error, GeeError):
+            raise
+        raise GeeError("gee_initialize_failed", "无法初始化 GEE 项目。") from error
 
     progress("gee_composite", 15)
     try:

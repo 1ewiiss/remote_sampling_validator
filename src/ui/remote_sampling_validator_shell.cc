@@ -28,6 +28,7 @@
 #include <QtWidgets/QTabBar>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QStyle>
 #include <QtCore/QList>
 #include <QtCore/QStringList>
@@ -344,8 +345,8 @@ void RemoteSamplingValidator::CreateActions() {
 		};
 
 	new_task_action_ = create_action("action_new_task", tr("新建任务"));
-	open_task_action_ = create_action("action_open_task", tr("打开任务"));
-	save_task_action_ = create_action("action_save_task", tr("保存任务"));
+	open_task_action_ = create_action("action_open_task", tr("打开工程"));
+	save_task_action_ = create_action("action_save_task", tr("保存工程"));
 	exit_action_ = create_action("action_exit", tr("退出"));
 
 	add_classification_map_action_ =
@@ -1023,6 +1024,12 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	CreateAccuracyEvaluationPage();
 	CreateBatchProcessingPage();
 	const int seed47_index = CreateSeed47Page(seed47_map);
+	for (int index = 0; index < task_tab_widget_->count(); ++index) {
+		if (index != seed47_index) {
+			task_tab_widget_->setTabVisible(index, false);
+		}
+	}
+	task_tab_bar->hide();
 
 	RefreshTaskHomePage();
 
@@ -1036,13 +1043,17 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		tr("土地覆盖精度评估：用分类图和光谱影像生成样点，导入解译结果后计算面积加权精度"),
 	};
 
+	int shortcut_index = 0;
 	for (int index = 0;
-		index < workflow_tab_tool_tips.size() &&
 		index < task_tab_widget_->count();
 		++index) {
+		if (!task_tab_widget_->isTabVisible(index)) {
+			continue;
+		}
+		++shortcut_index;
 		const QKeySequence switch_tab_shortcut(
 			QStringLiteral("Ctrl+%1")
-			.arg(index + 1));
+			.arg(shortcut_index));
 
 		auto* switch_tab_action =
 			new QAction(this);
@@ -1050,7 +1061,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		switch_tab_action->setObjectName(
 			QStringLiteral(
 				"action_switch_to_workflow_tab_%1")
-			.arg(index + 1));
+			.arg(shortcut_index));
 
 		switch_tab_action->setText(
 			tr("切换到“%1”")
@@ -1093,11 +1104,14 @@ void RemoteSamplingValidator::CreateCentralArea() {
 			index,
 			tr("%1\n快捷键：%2")
 			.arg(
-				workflow_tab_tool_tips.at(index),
+				index < workflow_tab_tool_tips.size()
+					? workflow_tab_tool_tips.at(index)
+					: tr("切换页面"),
 				shortcut_text));
 	}
 
-	task_tab_widget_->setCurrentIndex(0);
+	task_tab_widget_->setCurrentIndex(seed47_index);
+	map_stack->setCurrentWidget(seed47_map);
 
 	connect(
 		task_tab_widget_,
@@ -1264,6 +1278,7 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 		Qt::Vertical);
 
 	// 日志仍持续记录，通过“视图 > 日志窗口”随时打开。
+	layer_dock_widget_->hide();
 	log_dock_widget_->hide();
 	AppendLog(tr("[系统] 主界面初始化完成。"));
 }
@@ -1328,20 +1343,28 @@ void RemoteSamplingValidator::CreateToolBar() {
 	tool_bar->setAllowedAreas(Qt::TopToolBarArea);
 	tool_bar->setMovable(false);
 	tool_bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	tool_bar->setStyleSheet(QStringLiteral(
+		"QToolBar { background-color: #1f3347; border: none; min-height: 46px; spacing: 4px; }"
+		"QToolBar::separator { background-color: #46627a; width: 1px; margin: 7px 5px; }"
+		"QToolBar QToolButton { color: #ffffff; background-color: transparent; border: none;"
+		" border-radius: 3px; padding: 5px 9px; }"
+		"QToolBar QToolButton:hover { background-color: #2d4a61; }"
+		"QToolBar QToolButton:checked { background-color: #3a607e; border: 1px solid #8eb0c8; }"));
 
 	tool_bar->clear();
 
-	// 任务操作。
-	tool_bar->addAction(new_task_action_);
+	auto* title = new QLabel(tr("RSV  土地覆盖精度评估"), tool_bar);
+	title->setObjectName("main_header_title");
+	title->setStyleSheet(QStringLiteral(
+		"color: #ffffff; font-size: 18px; font-weight: 600; padding: 0 10px;"));
+	tool_bar->addWidget(title);
+	auto* spacer = new QWidget(tool_bar);
+	spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+	tool_bar->addWidget(spacer);
+
+	// 保留工程打开与保存；首次启动自动建立任务。
 	tool_bar->addAction(open_task_action_);
 	tool_bar->addAction(save_task_action_);
-
-	tool_bar->addSeparator();
-
-	// 数据输入操作。导出属于低频操作，只保留在数据菜单中。
-	tool_bar->addAction(add_classification_map_action_);
-	tool_bar->addAction(add_study_area_action_);
-	tool_bar->addAction(import_sample_points_action_);
 
 	tool_bar->addSeparator();
 
@@ -1354,7 +1377,6 @@ void RemoteSamplingValidator::CreateToolBar() {
 
 	// 地图范围操作。
 	tool_bar->addAction(fit_classification_action_);
-	tool_bar->addAction(fit_study_area_action_);
 }
 
 void RemoteSamplingValidator::InitializeStatusBar() {

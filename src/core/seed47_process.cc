@@ -80,7 +80,8 @@ bool HasModelMetadata(const QJsonObject& result) {
 }
 
 QString ValidateSamplingResult(const QJsonObject& result, const QJsonObject& request) {
-    const bool local = request.value("operation").toString() == "sample_local";
+    const QString operation = request.value("operation").toString();
+    const bool sampling = operation == "sample_local" || operation == "sample_gee";
     const QJsonArray points = result.value("points").toArray();
     const QJsonArray layers = result.value("layers").toArray();
     if (points.isEmpty() || layers.isEmpty()) {
@@ -94,7 +95,7 @@ QString ValidateSamplingResult(const QJsonObject& result, const QJsonObject& req
     const QJsonObject risk = result.value("risk_summary").toObject();
     const double min_risk = risk.value("min").toDouble();
     const double max_risk = risk.value("max").toDouble();
-    if (local && (!HasModelMetadata(result)
+    if (sampling && (!HasModelMetadata(result)
         || result.value("budget") != request.value("budget")
         || result.value("seed") != request.value("seed")
         || points.size() != request.value("budget").toInt()
@@ -105,7 +106,7 @@ QString ValidateSamplingResult(const QJsonObject& result, const QJsonObject& req
         || !IsFiniteArray(grid.value("bounds"), 4)
         || !IsProbability(risk.value("min")) || !IsProbability(risk.value("max"))
         || min_risk > max_risk)) {
-        return Seed47Process::tr("本地抽样结果的目标样点数、抽样种子、网格、风险或模型信息无效。");
+        return Seed47Process::tr("抽样结果的目标样点数、网格、风险或模型信息无效。");
     }
 
     QHash<int, int> observed;
@@ -133,7 +134,7 @@ QString ValidateSamplingResult(const QJsonObject& result, const QJsonObject& req
         coordinates.insert(coordinate);
         ++observed[layer];
 
-        if (local) {
+        if (sampling) {
             const qint64 pixel_index = ReadCount(point.value("pixel_index"), 0);
             const double point_risk = point.value("risk").toDouble();
             if (point.value("rank").toInt() != rank || row >= height || col >= width
@@ -154,14 +155,14 @@ QString ValidateSamplingResult(const QJsonObject& result, const QJsonObject& req
         const int sample_count = layer.value("n_h").toInt(-1);
         if (id < 0 || sample_count <= 0 || sample_count > total
             || observed.take(id) != sample_count
-            || (local && total > population - total_population)) {
+            || (sampling && total > population - total_population)) {
             return Seed47Process::tr("原抽样层统计与样点不一致。");
         }
-        if (local) {
+        if (sampling) {
             total_population += total;
         }
     }
-    if (!observed.isEmpty() || (local && total_population != population)) {
+    if (!observed.isEmpty() || (sampling && total_population != population)) {
         return Seed47Process::tr("样点引用了缺失的原抽样层，或总体像元数不一致。");
     }
     return {};
@@ -212,8 +213,9 @@ QString Seed47Process::Start(const Seed47RunRequest& options) {
     const QString operation = options.request.value("operation").toString();
     if (options.request.value("protocol_version").toInt() != kProtocolVersion
         || !IsNonemptyString(options.request.value("job_id"))
-        || (operation != "smoke_test" && operation != "check_models" && operation != "sample_local")) {
-        return tr("桌面请求需包含协议版本 1、任务 ID 和离线操作（smoke_test、check_models 或 sample_local）。");
+        || (operation != "smoke_test" && operation != "check_models"
+            && operation != "sample_local" && operation != "sample_gee")) {
+        return tr("桌面请求需包含协议版本 1、任务 ID 和受支持的评估操作。");
     }
     if (!QDir::isAbsolutePath(options.python_executable)) {
         return tr("请提供 Python 解释器的绝对路径。");
@@ -333,11 +335,19 @@ void Seed47Process::ReadProgressLine(const QByteArray& line) {
         if (code == "invalid_budget") {
             failure_hint_ = tr("目标样点数须覆盖所有非空抽样层，且不能超过有效像元数或模型上限。");
         } else if (code == "invalid_input") {
-            failure_hint_ = tr("请检查土地覆盖分类图、产品图例以及 24 波段光谱影像是否匹配。");
+            failure_hint_ = tr("请检查分类图、产品图例、年份和产品编码是否正确。");
         } else if (code == "missing_weights" || code == "model_package_error") {
-            failure_hint_ = tr("评估模型文件缺失或无效，请检查评估模型目录。");
+            failure_hint_ = tr("评估模型文件缺失或无效，请修复或重新安装程序包。");
         } else if (code == "dependency_error") {
             failure_hint_ = tr("评估运行环境不完整或版本不匹配，请检查安装包。");
+        } else if (code == "gee_auth_failed" || code == "gee_initialize_failed") {
+            failure_hint_ = tr("GEE 登录状态或项目权限无效，请检查网络、登录状态、项目 ID 和项目权限。");
+        } else if (code == "gee_download_failed") {
+            failure_hint_ = tr("GEE 下载超时或网络失败，请检查网络后重试。");
+        } else if (code == "gee_no_observations") {
+            failure_hint_ = tr("有效范围内该年份没有可用光谱观测，请检查区域和年份。");
+        } else if (code == "gee_composite_failed" || code == "gee_alignment") {
+            failure_hint_ = tr("GEE 光谱合成或返回网格不符合评估范围，请检查区域、年份和项目权限。");
         }
     }
     emit Progress(event);

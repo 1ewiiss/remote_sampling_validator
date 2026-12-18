@@ -6,6 +6,8 @@
 #include <vector>
 
 #include <gdal.h>
+#include <QColor>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 
@@ -133,6 +135,32 @@ public:
     OperationResult ReadRowWindow(
         int column, int row, int count, const std::uint8_t* included,
         std::vector<int>* classified_labels, std::vector<std::uint8_t>* is_no_data) const;
+    /**
+     * @brief Counts valid integer class codes over the complete first band.
+     *
+     * The scan uses the same mask, NoData and signed 32-bit integer rules as
+     * value reads. @p class_counts is replaced only when the scan succeeds;
+     * on failure its previous value is left untouched.
+     */
+    OperationResult CollectClassCounts(QMap<int, qint64>* class_counts) const;
+    /**
+     * @brief Returns the embedded color table as an exact code-to-color map.
+     *
+     * Palette entry indices are the raster's integer class codes. An absent
+     * color table produces an empty map.
+     */
+    QMap<int, QColor> EmbeddedClassColors() const;
+    /**
+     * @brief Recolors the current preview from the first band's class codes.
+     *
+     * The first band and its validity mask are read only at the existing
+     * preview dimensions. Valid integer codes are looked up directly in
+     * @p palette; missing or invalid pixels are transparent. No grayscale
+     * stretch or interpolation is applied. The preview's extent,
+     * pixel-to-map transform and coordinate-system text are preserved.
+     * On failure the previous preview is left untouched.
+     */
+    OperationResult ApplyClassPalette(const QMap<int, QColor>& palette);
     /** @brief Resets the diagnostic count of RasterIO calls made by value reads. */
     void ResetReadOperationCount() const;
     /** @brief Returns RasterIO calls made by value reads since the last reset. */

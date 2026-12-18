@@ -129,6 +129,13 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 	CreateCentralArea();
 	CreateDockWidgets();
 	CreateMenus();
+	menuBar()->hide();
+	new_task_action_->setEnabled(false);
+	add_classification_map_action_->setEnabled(false);
+	add_study_area_action_->setEnabled(false);
+	import_sample_points_action_->setEnabled(false);
+	convert_vector_file_action_->setEnabled(false);
+	convert_raster_file_action_->setEnabled(false);
 
 	auto* seed47 = new sampling::Seed47Process(this);
 	auto* tools_menu = menuBar()->findChild<QMenu*>("tools_menu");
@@ -226,8 +233,20 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 
 	CreateToolBar();
 	InitializeStatusBar();
+	statusBar()->hide();
 	CheckCoreEnvironment();
 	UpdateWindowTitle();
+
+	if (!has_active_task_) {
+		task_state_ = ValidationTaskState();
+		task_state_.task_name = tr("未命名任务");
+		task_state_.current_page_index = task_tab_widget_ == nullptr
+			? 0 : task_tab_widget_->currentIndex();
+		has_active_task_ = true;
+		current_project_path_.clear();
+		SetDirty(false);
+		RefreshTaskHomePage();
+	}
 }
 
 RemoteSamplingValidator::~RemoteSamplingValidator() {

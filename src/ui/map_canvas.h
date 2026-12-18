@@ -57,6 +57,17 @@ public:
         const sampling::RasterDisplayData& data,
         QString* error_message = nullptr);
 
+    /**
+     * @brief Replaces the existing classification preview without refitting.
+     *
+     * Only the pixmap and its scene transform are replaced. The scene extent,
+     * fit mode, zoom, pan position and layer visibility are left untouched.
+     * The previous image is retained when validation or pixmap conversion fails.
+     */
+    bool UpdateRasterLayerImage(
+        const sampling::RasterDisplayData& data,
+        QString* error_message = nullptr);
+
     bool RemoveRasterLayer(const QString& layer_id);
 
     void SetRasterLayerVisible(
@@ -80,6 +91,16 @@ public:
     bool SetSamplePoints(
         const QVector<sampling::Sample>& samples,
         QString* error_message = nullptr);
+
+    /**
+     * @brief Switches samples between review-state colors and compact red dots.
+     *
+     * In compact mode every sample is a bright red filled dot with a thin white
+     * edge, about 6-7 screen pixels across. Only the selected sample receives
+     * the emphasized outline and higher stacking. Disabling the mode restores
+     * the original review-status-dependent styling.
+     */
+    void SetCompactSampleStyle(bool enabled);
 
     void SetLayersChangedCallback(std::function<void()> callback);
 
@@ -293,6 +314,7 @@ private:
     int zoom_steps_ = 0;
 
     int selected_sample_index_ = -1;
+    bool compact_sample_style_ = false;
     std::function<void()> layers_changed_;
     SampleSelectedCallback sample_selected_callback_;
 };

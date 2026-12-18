@@ -75,6 +75,7 @@ class AccuracyReportTests(unittest.TestCase):
 
         metadata = dict(tables["任务与统计说明"])
         self.assertEqual(metadata["24 波段光谱影像"], accuracy.NA)
+        self.assertFalse(any("种子" in key for key in metadata))
 
 
 if __name__ == "__main__":
