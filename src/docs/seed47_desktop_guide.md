@@ -45,7 +45,11 @@ Seed 47 使用冻结的 B 风险模型和 PPO 抽样策略，在分类产品的�
 - [批处理](desktop_guide.md#5-批处理)（Ctrl+6）用于同时处理多个文件。先配置操作和数据类型，点 **添加批处理输入…** 选择文件，再点 **开始批处理**。
 - **工具** 菜单的三个评估入口供高级用户使用。**运行评估请求（JSON）…** 可选择离线请求文件（`smoke_test`、`check_models` 或 `sample_local`），**取消评估请求** 可停止该请求，**打开最近一次评估结果（JSON）** 可查看结果文件。联网获取光谱需单独向 Python worker 提交 `sample_gee` 请求，并提供 `gee_project` 和年份。请确保已获得 Google Earth Engine 项目授权。
 
-## 5. 第 18 天演示样例
+## 5. 复现 800 点演示
+
+从 [v1.0.0 发布页](https://github.com/1ewiiss/remote_sampling_validator/releases/tag/v1.0.0) 下载 `Example-Data.zip` 并解压。选择其中的 `47RPQ_05-demo.tif` 和 `sample-gee-24.tif`，将 `legend.txt` 的七行粘贴到产品图例。无需下载训练数据或连接 Google Earth Engine。使用便携版时可以直接跳到下方的参数表和检查步骤。
+
+### 开发环境中的历史样例
 
 下面的路径相对于已有验收产物的仓库根目录。演示 TIFF 和发布目录需单独准备。验收新版界面时，请使用当前源码生成的程序和对应的 Python 代码。第 18 天便携包可提供运行依赖，旧版程序中的名称可能不同。
 
@@ -55,6 +59,8 @@ Seed 47 使用冻结的 B 风险模型和 PPO 抽样策略，在分类产品的�
 | 分类图 | `out/seed47-day12/47RPQ_05-demo.tif` |
 | 光谱图 | `out/seed47-day12/sample-gee-24.tif` |
 | 旧 v6 工程样例 | `out/day1-legacy/roundtrip.json` |
+
+### 演示参数与预期结果
 
 样例分类图为 **256×256**、**EPSG:32647**、**10 米**，有效像元有 **65,532** 个。评估表单填年份 `2018`、抽样种子 `47`、目标样点数 `800`、低风险上限 `0.005`、中风险上限 `0.092537`，选 **全量核验**，Google Earth Engine 项目 ID 留空。图例粘贴以下七行。
 

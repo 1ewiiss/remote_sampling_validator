@@ -92,7 +92,7 @@ foreach ($directory in @('DLLs', 'Lib', 'Library/bin')) {
     if (-not (Test-Path -LiteralPath $source -PathType Container)) {
         throw "Missing private Python directory: $source"
     }
-    & robocopy.exe $source (Join-Path $privatePython $directory) /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD __pycache__ /XF *.pyc *.pdb *.whl
+    & robocopy.exe $source (Join-Path $privatePython $directory) /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD __pycache__ /XF *.pyc *.pdb *.whl direct_url.json c_rehash.pl
     if ($LASTEXITCODE -ge 8) {
         throw "Failed to copy private Python directory: $source (robocopy exit $LASTEXITCODE)"
     }
@@ -100,6 +100,18 @@ foreach ($directory in @('DLLs', 'Lib', 'Library/bin')) {
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'sitecustomize.py') -Destination (Join-Path $privatePython 'Lib/site-packages')
 
 $modelTarget = [IO.Directory]::CreateDirectory((Join-Path $release 'models/Seed47_Model_Handoff')).FullName
+# The handoff also contains internal documents and an unrelated online example.
+# Only distribute the inference files. Preserve every runtime file's original hash.
+$manifest.files = @($manifest.files | Where-Object {
+    $_.path -match '^(layer_ppo|risk_b)/[a-zA-Z0-9_]+\.py$' -or
+    $_.path -in @('model_inference.py', 'requirements-models.txt') -or
+    $_.path -match '^models/runs/[^/]+/(seed_47/)?[^/]+\.(pt|joblib|json)$'
+})
+foreach ($requiredModelFile in @('model_inference.py', 'models/runs/b_risk_model/random_forest.joblib',
+    'models/runs/b_risk_model/calibrator.joblib',
+    'models/runs/direct_layer_b_no_feedback_batch20reward_no_area_prior_5seed/seed_47/best.pt')) {
+    if ($manifest.files.path -notcontains $requiredModelFile) { throw "Missing model file: $requiredModelFile" }
+}
 foreach ($entry in $manifest.files) {
     $relativePath = [string]$entry.path
     if ([IO.Path]::IsPathRooted($relativePath) -or ($relativePath -split '[\\/]') -contains '..') {
@@ -114,7 +126,8 @@ foreach ($entry in $manifest.files) {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
     Copy-Item -LiteralPath $source.FullName -Destination $target
 }
-Copy-Item -LiteralPath $manifestPath -Destination $modelTarget
+[IO.File]::WriteAllText((Join-Path $modelTarget 'manifest.json'),
+    ($manifest | ConvertTo-Json -Depth 32), [Text.UTF8Encoding]::new($false))
 
 $versionCheck = @'
 from importlib.metadata import version
@@ -149,5 +162,12 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Private Python has inconsistent package dependencies.'
 }
 
+$notices = [IO.Directory]::CreateDirectory((Join-Path $release 'licenses')).FullName
+foreach ($dependency in (Get-ChildItem -LiteralPath (Join-Path $triplet 'share') -Directory)) {
+    $notice = Join-Path $dependency.FullName 'copyright'
+    if (Test-Path -LiteralPath $notice -PathType Leaf) {
+        Copy-Item -LiteralPath $notice -Destination (Join-Path $notices ($dependency.Name + '-copyright.txt'))
+    }
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-Seed47.cmd') -Destination $release
 Write-Output "Staged Windows x64 package: $release"

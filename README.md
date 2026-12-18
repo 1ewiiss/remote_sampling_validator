@@ -2,6 +2,14 @@
 
 Remote Sampling Validator 是一个 Windows x64 桌面工具，用于遥感分类图的抽样、样本核验和精度评估。已有确认样本时，可用 **样本精度评估** 生成样本精度报告。有分类图和配套光谱影像时，可用 **土地覆盖精度评估** 生成样点、导入解译结果并计算面积加权精度。软件也支持批处理和旧版任务工程。
 
+## 下载安装
+
+[下载 v1.0.0（Windows x64）](https://github.com/1ewiiss/remote_sampling_validator/releases/tag/v1.0.0) · [中文 PDF 手册](https://github.com/1ewiiss/remote_sampling_validator/releases/download/v1.0.0/User-Manual-zh-CN.pdf) · [更新日志](CHANGELOG.md)
+
+1. 登录有仓库读取权限的 GitHub 账号，在 Release 的 **Assets** 中下载 `Assemble-v1.0.0.cmd` 和全部五个以 `RSV-v1.0.0-win-x64-` 开头的 ZIP，分别为 App、Models、Runtime-1、Runtime-2、Runtime-3。保留原文件名，放到同一短路径目录，例如 `D:\RSV`。建议预留 15 GB 空间。
+2. 可先用 PowerShell 的 `Get-FileHash .\Assemble-v1.0.0.cmd -Algorithm SHA256` 与 `SHA256SUMS.txt` 核对。双击组装脚本，自动校验五份 ZIP 并解压到新的 `RSV-v1.0.0` 目录。脚本不会覆盖已有安装。若单位限制脚本，核对校验值后将五份 ZIP 解压到同一个空目录，合并同名文件夹。
+3. 双击目录中的 `Start-Seed47.cmd` 启动。演示文件另行下载并解压 `Example-Data.zip`。GitHub 自动生成的 Source code 压缩包供源码构建使用。
+
 ## 选择工作流程
 
 | 你手头的数据 | 入口和操作说明 |

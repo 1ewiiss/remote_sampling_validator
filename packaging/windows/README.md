@@ -45,6 +45,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/Stage-Seed
 
 脚本会检查模型清单、权重大小和 SHA-256，部署 Qt 平台插件、GDAL/PROJ 数据、Python worker 和私有解释器，并校验 Python 依赖及 EPSG:32647 坐标系。
 
+## 生成 v1.0.0 发布附件
+
+本节供维护者使用。安装已发布的便携版请看[下载安装](../../README.md#下载安装)。
+
+1. 在新的输出目录完成上述部署。脚本只从模型清单选取推理代码、依赖说明和模型文件，并逐项校验原始哈希。不要将原始交接目录、凭证、开发日志或测试程序直接打包。
+2. 在部署目录根部放置中文快速入门 `README-zh-CN.txt` 和仓库中的 `CHANGELOG.md`。将两份桌面指南和 `User-Manual-zh-CN.pdf` 放入 `docs`，把指向包外文件的相对链接换成对应版本的仓库链接。将本目录的 `THIRD-PARTY-NOTICES.txt` 和对应版本的 Qt 许可文本（`Qt-LICENSE`、`Qt-LGPLv3.txt`、`Qt-COPYING.GPLv3`）放入部署目录的 `licenses`，保留已有的依赖版权文件。
+3. 在部署目录外新建附件目录。放入同一份 PDF 和单独的 `Example-Data.zip`。样例 ZIP 内的 `Example-Data` 目录包含 `47RPQ_05-demo.tif`、`sample-gee-24.tif`、`legend.txt` 和复现说明 `README-zh-CN.txt`，具体参数见[演示指南](../../src/docs/seed47_desktop_guide.md#5-复现-800-点演示)。
+4. 从仓库根目录使用 Python 3.10 或更高版本执行以下命令。脚本仅使用标准库，拒绝覆盖已存在的同名输出。五份 ZIP 按文件拆分，单个 ZIP 必须小于 2 GiB。
+
+```powershell
+python -B packaging/windows/Make-Release.py '<部署目录>' '<附件目录>'
+```
+
+5. 将九个附件复制到独立的验收目录。双击 `Assemble-v1.0.0.cmd`，确认校验和解压成功，再按下节验收。自动化时可传入 `/quiet` 取消退出前的按键等待，退出码为 0 表示成功。另测文件损坏和安装目录已存在时拒绝组装。
+6. 仅向有分发授权的私有仓库发布。用 `SHA256SUMS.txt` 核对五份程序与运行环境 ZIP、组装脚本、PDF 和样例 ZIP，另行比对校验清单本身的 SHA-256。任何一份安装 ZIP 变化后都要重新生成组装脚本和校验清单，再复核草稿内的九份正式附件。
+
 ## 部署和验收
 
 - 复制整个发布目录到目标 Windows x64 机器，用 `Start-Seed47.cmd` 启动。它会定位包内的 `runtime/python`、`python/seed47` 和 `models/Seed47_Model_Handoff`。
