@@ -105,7 +105,7 @@ QString ValidateSamplingResult(const QJsonObject& result, const QJsonObject& req
         || !IsFiniteArray(grid.value("bounds"), 4)
         || !IsProbability(risk.value("min")) || !IsProbability(risk.value("max"))
         || min_risk > max_risk)) {
-        return Seed47Process::tr("本地抽样结果的预算、种子、网格、风险或模型信息无效。");
+        return Seed47Process::tr("本地抽样结果的目标样点数、抽样种子、网格、风险或模型信息无效。");
     }
 
     QHash<int, int> observed;
@@ -207,28 +207,28 @@ Seed47Process::~Seed47Process() {
 
 QString Seed47Process::Start(const Seed47RunRequest& options) {
     if (active_) {
-        return tr("已有 Seed 47 运行正在进行。");
+        return tr("已有评估请求正在运行。");
     }
     const QString operation = options.request.value("operation").toString();
     if (options.request.value("protocol_version").toInt() != kProtocolVersion
         || !IsNonemptyString(options.request.value("job_id"))
         || (operation != "smoke_test" && operation != "check_models" && operation != "sample_local")) {
-        return tr("请求必须包含协议版本 1、任务 ID 和受支持的操作。");
+        return tr("桌面请求需包含协议版本 1、任务 ID 和离线操作（smoke_test、check_models 或 sample_local）。");
     }
     if (!QDir::isAbsolutePath(options.python_executable)) {
         return tr("请提供 Python 解释器的绝对路径。");
     }
     if (!QDir::isAbsolutePath(options.worker_script) || !QFileInfo(options.worker_script).isFile()) {
-        return tr("找不到 Seed 47 worker：%1").arg(options.worker_script);
+        return tr("找不到评估程序：%1").arg(options.worker_script);
     }
     if (options.runs_root.isEmpty() || !QDir().mkpath(options.runs_root)) {
-        return tr("无法创建 Seed 47 运行根目录：%1").arg(options.runs_root);
+        return tr("无法创建评估工作目录：%1").arg(options.runs_root);
     }
 
     const QDir runs(QDir(options.runs_root).absolutePath());
     const QString run_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!runs.mkdir(run_id)) {
-        return tr("无法为 Seed 47 运行 %1 创建独立目录。").arg(run_id);
+        return tr("无法为评估请求 %1 创建独立目录。").arg(run_id);
     }
     const QDir run_dir(runs.filePath(run_id));
     const QString output_dir = run_dir.filePath("output");
@@ -240,7 +240,7 @@ QString Seed47Process::Start(const Seed47RunRequest& options) {
     QSaveFile request_file(run_dir.filePath("request.json"));
     if (!request_file.open(QIODevice::WriteOnly)
         || request_file.write(json) != json.size() || !request_file.commit()) {
-        return tr("无法保存 Seed 47 请求：%1").arg(request_file.errorString());
+        return tr("无法保存评估请求：%1").arg(request_file.errorString());
     }
 
     request_ = request;
@@ -249,6 +249,7 @@ QString Seed47Process::Start(const Seed47RunRequest& options) {
     stderr_tail_.clear();
     failure_.clear();
     terminal_status_.clear();
+    failure_hint_.clear();
     last_percent_ = -1;
     cancel_requested_ = false;
     active_ = true;
@@ -296,7 +297,7 @@ void Seed47Process::ReadStdout() {
     }
     stdout_buffer_.remove(0, offset);
     if (failure_.isEmpty() && stdout_buffer_.size() > kMaxProgressLine) {
-        failure_ = tr("Seed 47 进度行过长。");
+        failure_ = tr("评估进度行过长。");
         RequestStop();
     }
 }
@@ -307,7 +308,7 @@ void Seed47Process::ReadStderr() {
 
 void Seed47Process::ReadProgressLine(const QByteArray& line) {
     if (line.size() > kMaxProgressLine) {
-        failure_ = tr("Seed 47 进度行过长。");
+        failure_ = tr("评估进度行过长。");
         RequestStop();
         return;
     }
@@ -319,13 +320,25 @@ void Seed47Process::ReadProgressLine(const QByteArray& line) {
         || !terminal_status_.isEmpty()
         || (status != "running" && status != "succeeded" && status != "failed")
         || (status == "succeeded" && percent != 100)) {
-        failure_ = tr("Seed 47 进度 JSON 或运行标识无效。");
+        failure_ = tr("评估进度 JSON 或运行标识无效。");
         RequestStop();
         return;
     }
     last_percent_ = percent;
     if (status != "running") {
         terminal_status_ = status;
+    }
+    if (status == "failed") {
+        const auto code = event.value("error_code").toString();
+        if (code == "invalid_budget") {
+            failure_hint_ = tr("目标样点数须覆盖所有非空抽样层，且不能超过有效像元数或模型上限。");
+        } else if (code == "invalid_input") {
+            failure_hint_ = tr("请检查土地覆盖分类图、产品图例以及 24 波段光谱影像是否匹配。");
+        } else if (code == "missing_weights" || code == "model_package_error") {
+            failure_hint_ = tr("评估模型文件缺失或无效，请检查评估模型目录。");
+        } else if (code == "dependency_error") {
+            failure_hint_ = tr("评估运行环境不完整或版本不匹配，请检查安装包。");
+        }
     }
     emit Progress(event);
 }
@@ -336,13 +349,13 @@ void Seed47Process::HandleError(QProcess::ProcessError error) {
     }
     if (error == QProcess::FailedToStart) {
         if (cancel_requested_) {
-            Complete(Outcome::Cancelled, tr("Seed 47 运行已取消。"));
+            Complete(Outcome::Cancelled, tr("评估请求已取消。"));
         } else {
             Complete(Outcome::Failed, tr("无法启动 Python 解释器 %1：%2")
                 .arg(process_.program(), process_.errorString()));
         }
     } else if (error != QProcess::Crashed && !cancel_requested_ && failure_.isEmpty()) {
-        failure_ = tr("Seed 47 子进程通信失败：%1").arg(process_.errorString());
+        failure_ = tr("与评估程序通信失败：%1").arg(process_.errorString());
         RequestStop();
     }
 }
@@ -354,38 +367,40 @@ void Seed47Process::HandleExit(int exit_code, QProcess::ExitStatus exit_status) 
     ReadStdout();
     ReadStderr();
     if (cancel_requested_) {
-        Complete(Outcome::Cancelled, tr("Seed 47 运行已取消。"));
+        Complete(Outcome::Cancelled, tr("评估请求已取消。"));
         return;
     }
     if (failure_.isEmpty() && !stdout_buffer_.isEmpty()) {
         ReadProgressLine(stdout_buffer_);
     }
     if (cancel_requested_) {
-        Complete(Outcome::Cancelled, tr("Seed 47 运行已取消。"));
+        Complete(Outcome::Cancelled, tr("评估请求已取消。"));
     } else if (!failure_.isEmpty()) {
         Complete(Outcome::Failed, failure_);
     } else if (exit_status != QProcess::NormalExit) {
-        Complete(Outcome::Failed, tr("Seed 47 worker 异常退出。"));
+        Complete(Outcome::Failed, tr("评估程序异常退出。"));
     } else if (exit_code != 0) {
-        Complete(Outcome::Failed, tr("Seed 47 worker 退出，状态码 %1。").arg(exit_code));
+        Complete(Outcome::Failed, failure_hint_.isEmpty()
+            ? tr("评估未完成，请查看运行日志（退出码 %1）。").arg(exit_code)
+            : failure_hint_ + tr("详情见运行日志。"));
     } else if (terminal_status_ != "succeeded") {
-        Complete(Outcome::Failed, tr("Seed 47 worker 未报告成功完成。"));
+        Complete(Outcome::Failed, tr("评估程序未确认完成。"));
     } else {
         QFile file(result_path_);
         if (!file.open(QIODevice::ReadOnly)) {
-            Complete(Outcome::Failed, tr("无法读取 Seed 47 结果：%1").arg(file.errorString()));
+            Complete(Outcome::Failed, tr("无法读取评估结果：%1").arg(file.errorString()));
             return;
         }
         const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
         const QString error = document.isObject()
-            ? ValidateResult(document.object(), request_) : tr("Seed 47 结果 JSON 无效。");
+            ? ValidateResult(document.object(), request_) : tr("评估结果 JSON 无效。");
         if (!error.isEmpty()) {
             Complete(Outcome::Failed, error);
             return;
         }
         last_result_ = document.object();
         last_result_path_ = result_path_;
-        Complete(Outcome::Succeeded, tr("Seed 47 结果已通过校验。"));
+        Complete(Outcome::Succeeded, tr("评估结果已通过校验。"));
     }
 }
 

@@ -3,6 +3,11 @@
 #include "src/ui/ui_theme.h"
 
 #include "src/core/batch_job_runner.h"
+#include "src/core/dataset_inspector.h"
+#include "src/core/vector_batch_processor.h"
+#include <QtCore/QScopedValueRollback>
+#include <QtCore/QSignalBlocker>
+#include <QtCore/QTimer>
 #include "src/core/raster_reader.h"
 
 #include <QtCore/QDateTime>
@@ -55,6 +60,7 @@ constexpr int kBatchSourceCrsRole = Qt::UserRole + 12;
 constexpr int kBatchTargetCrsRole = Qt::UserRole + 13;
 constexpr int kBatchClipModeRole = Qt::UserRole + 14;
 constexpr int kBatchStudyAreaRole = Qt::UserRole + 15;
+constexpr int kBatchRasterContentRole = Qt::UserRole + 17;
 constexpr int kBatchResamplingRole = Qt::UserRole + 16;
 
 class BatchProgressDelegate final : public QStyledItemDelegate {
@@ -122,7 +128,7 @@ QString OperationText(sampling::BatchOperation operation) {
         return QCoreApplication::translate("RemoteSamplingValidator", "抽样");
     case sampling::BatchOperation::kAccuracyReport:
         return QCoreApplication::translate(
-            "RemoteSamplingValidator", "精度报告");
+            "RemoteSamplingValidator", "样本精度报告");
     }
     return QCoreApplication::translate("RemoteSamplingValidator", "未知");
 }
@@ -249,6 +255,15 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
     batch_concurrency_spin_box_->setRange(1, 8);
     batch_concurrency_spin_box_->setFixedWidth(90);
 
+    batch_raster_content_combo_box_ = new QComboBox(batch_configuration_widget_);
+    batch_raster_content_combo_box_->setObjectName("batch_raster_content_combo_box");
+    batch_raster_content_combo_box_->addItem(
+        tr("分类栅格"), static_cast<int>(sampling::RasterContentType::kClassification));
+    batch_raster_content_combo_box_->addItem(
+        tr("连续栅格"), static_cast<int>(sampling::RasterContentType::kContinuous));
+    batch_source_crs_combo_box_->setToolTip(tr("仅 CSV 需要指定源坐标系。栅格和矢量使用文件自带的坐标系。"));
+    connect(batch_raster_content_combo_box_, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, &RemoteSamplingValidator::UpdateBatchOperationControls);
     batch_resampling_combo_box_ = new QComboBox(batch_configuration_widget_);
     batch_resampling_combo_box_->setObjectName("batch_resampling_combo_box");
     batch_resampling_combo_box_->addItem(
@@ -267,12 +282,14 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
     form->addRow(tr("研究区"), study_area_row);
     form->addRow(tr("输出目录"), output_row);
     form->addRow(tr("并发数"), batch_concurrency_spin_box_);
+    form->addRow(tr("栅格数据类型"), batch_raster_content_combo_box_);
     form->addRow(tr("重采样"), batch_resampling_combo_box_);
     page_layout->addWidget(batch_configuration_widget_);
 
     auto* edit_layout = new QHBoxLayout();
-    add_batch_task_button_ = new QPushButton(tr("添加输入"), page);
+    add_batch_task_button_ = new QPushButton(tr("添加批处理输入…"), page);
     add_batch_task_button_->setObjectName("add_batch_task_button");
+    add_batch_task_button_->setToolTip(tr("选择一个或多个输入文件，添加到批处理队列。"));
     UiTheme::SetControlRole(add_batch_task_button_, UiTheme::ControlRole::kSecondary);
     remove_batch_task_button_ = new QPushButton(page);
     remove_batch_task_button_->setObjectName("remove_batch_task_button");
@@ -296,7 +313,7 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
     batch_task_table_widget_->setColumnCount(kBatchTaskColumnCount);
     batch_task_table_widget_->setHorizontalHeaderLabels(
         {tr("ID"), tr("操作"), tr("输入"), tr("输出"), tr("状态"),
-         tr("进度"), tr("已处理"), tr("完成时间"), tr("错误")});
+         tr("进度"), tr("已处理"), tr("完成时间"), tr("详情")});
     batch_task_table_widget_->setSelectionBehavior(QAbstractItemView::SelectRows);
     batch_task_table_widget_->setSelectionMode(QAbstractItemView::SingleSelection);
     batch_task_table_widget_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -325,14 +342,15 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
     page_layout->addWidget(batch_availability_label_);
 
     auto* run_layout = new QHBoxLayout();
-    show_batch_error_button_ = new QPushButton(tr("错误详情"), page);
+    show_batch_error_button_ = new QPushButton(tr("任务详情"), page);
     show_batch_error_button_->setObjectName("show_batch_error_button");
     retry_failed_batch_tasks_button_ = new QPushButton(page);
     retry_failed_batch_tasks_button_->setObjectName(
         "retry_failed_batch_tasks_button");
     retry_failed_batch_tasks_button_->setIcon(
         style()->standardIcon(QStyle::SP_BrowserReload));
-    retry_failed_batch_tasks_button_->setToolTip(tr("重试失败任务"));
+    retry_failed_batch_tasks_button_->setAccessibleName(tr("重试失败和已取消的任务"));
+    retry_failed_batch_tasks_button_->setToolTip(tr("按原参数重试失败和已取消的任务，不启动其他等待任务。"));
     retry_failed_batch_tasks_button_->setFixedSize(34, 30);
     cancel_batch_tasks_button_ = new QPushButton(page);
     cancel_batch_tasks_button_->setObjectName("cancel_batch_tasks_button");
@@ -340,8 +358,9 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
         style()->standardIcon(QStyle::SP_DialogCancelButton));
     cancel_batch_tasks_button_->setToolTip(tr("取消运行中的任务"));
     cancel_batch_tasks_button_->setFixedSize(34, 30);
-    start_batch_tasks_button_ = new QPushButton(tr("开始"), page);
+    start_batch_tasks_button_ = new QPushButton(tr("开始批处理"), page);
     start_batch_tasks_button_->setObjectName("start_batch_tasks_button");
+    start_batch_tasks_button_->setToolTip(tr("检查当前配置并运行队列中等待的任务。"));
     UiTheme::SetControlRole(start_batch_tasks_button_, UiTheme::ControlRole::kPrimary);
     run_layout->addWidget(show_batch_error_button_);
     run_layout->addStretch();
@@ -397,8 +416,10 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
             this, [this](const sampling::BatchProgress& progress) {
                 const int row = FindBatchTaskRow(progress.job_id);
                 if (row >= 0) {
+                    const auto previous = BatchTaskStatusAt(row);
                     SetBatchTaskStatus(row, sampling::BatchJobStatus::kRunning,
                                        progress.percent, QString());
+                    if (previous != sampling::BatchJobStatus::kRunning) UpdateBatchButtons();
                 }
             }, Qt::QueuedConnection);
     connect(batch_job_runner_.get(), &sampling::BatchJobRunner::JobFinished,
@@ -407,9 +428,20 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
                 if (row < 0) {
                     return;
                 }
+                if (result.status == sampling::BatchJobStatus::kCompleted) {
+                    ++batch_completed_;
+                    batch_snapshots_.remove(result.job_id);
+                } else if (result.status == sampling::BatchJobStatus::kCancelled) {
+                    ++batch_cancelled_;
+                } else {
+                    ++batch_failed_;
+                }
                 const QString error = result.error_message.isEmpty()
                     ? result.warnings.join(QStringLiteral("\n"))
                     : result.error_message;
+                if (result.status == sampling::BatchJobStatus::kCompleted && !error.isEmpty()) {
+                    AppendLog(tr("[批处理][任务 %1][提示] %2").arg(result.job_id).arg(error));
+                }
                 ApplyBatchTaskResult(
                     row, result.status, result.output_path,
                     static_cast<int>(qMin<qint64>(result.processed_count,
@@ -444,12 +476,22 @@ void RemoteSamplingValidator::CreateBatchProcessingPage() {
                 is_batch_running_ = false;
                 CaptureBatchDefaults();
                 UpdateBatchButtons();
-                statusBar()->showMessage(tr("批处理已完成"), 5000);
+                RefreshSamplingDesign();
+                const int total = batch_completed_ + batch_failed_ + batch_cancelled_;
+                const auto title = batch_failed_ == total ? tr("批处理全部失败")
+                    : batch_cancelled_ == total ? tr("批处理已全部取消")
+                    : batch_failed_ ? tr("批处理部分失败")
+                    : batch_cancelled_ ? tr("批处理部分取消") : tr("批处理完成");
+                statusBar()->showMessage(tr("%1，共 %2 项，成功 %3，失败 %4，取消 %5")
+                    .arg(title).arg(total).arg(batch_completed_).arg(batch_failed_).arg(batch_cancelled_), 8000);
+                if (close_after_batch_) {
+                    close_after_batch_ = false;
+                    QTimer::singleShot(0, this, &QWidget::close);
+                }
             }, Qt::QueuedConnection);
 
     task_tab_widget_->addTab(scroll_area, tr("批处理"));
     RestoreBatchDefaults();
-    UpdateBatchOperationControls();
     UpdateBatchButtons();
 }
 
@@ -486,8 +528,6 @@ void RemoteSamplingValidator::UpdateBatchOperationControls() {
     }
     const auto operation = static_cast<sampling::BatchOperation>(
         batch_operation_combo_box_->currentData().toInt());
-    const auto type = static_cast<sampling::BatchDatasetType>(
-        batch_dataset_type_combo_box_->currentData().toInt());
     if (operation == sampling::BatchOperation::kSample) {
         const int index = batch_dataset_type_combo_box_->findData(
             static_cast<int>(sampling::BatchDatasetType::kRaster));
@@ -497,17 +537,35 @@ void RemoteSamplingValidator::UpdateBatchOperationControls() {
             static_cast<int>(sampling::BatchDatasetType::kCsv));
         batch_dataset_type_combo_box_->setCurrentIndex(index);
     }
+    const auto type = static_cast<sampling::BatchDatasetType>(
+        batch_dataset_type_combo_box_->currentData().toInt());
+    const bool sample = operation == sampling::BatchOperation::kSample;
+    const bool report = operation == sampling::BatchOperation::kAccuracyReport;
+    batch_dataset_type_combo_box_->setEnabled(!sample && !report);
+    batch_source_crs_combo_box_->setEnabled(type == sampling::BatchDatasetType::kCsv && !report);
+    const bool requires_area = operation == sampling::BatchOperation::kClip || sample;
+    batch_clip_mode_combo_box_->setEnabled(requires_area || operation == sampling::BatchOperation::kProcess);
+    if (requires_area && batch_clip_mode_combo_box_->currentData().toInt()
+            == static_cast<int>(sampling::BatchClipMode::kNone)) {
+        batch_clip_mode_combo_box_->setCurrentIndex(1);
+    }
     const bool needs_target = operation == sampling::BatchOperation::kReproject
                               || operation == sampling::BatchOperation::kProcess;
     const bool needs_output = operation != sampling::BatchOperation::kImport;
     batch_target_crs_combo_box_->setEnabled(needs_target && !is_batch_running_);
-    batch_resampling_combo_box_->setEnabled(
-        type == sampling::BatchDatasetType::kRaster && needs_target
-        && !is_batch_running_);
-    const bool needs_study_area = operation == sampling::BatchOperation::kClip
-        || operation == sampling::BatchOperation::kSample
-        || batch_clip_mode_combo_box_->currentData().toInt()
-               != static_cast<int>(sampling::BatchClipMode::kNone);
+    const bool raster = type == sampling::BatchDatasetType::kRaster && needs_target;
+    batch_raster_content_combo_box_->setEnabled(raster);
+    const bool continuous = batch_raster_content_combo_box_->currentData().toInt()
+        == static_cast<int>(sampling::RasterContentType::kContinuous);
+    // Keep the saved continuous preference separate from the effective
+    // nearest-neighbour setting shown for classification and clip-only jobs.
+    const QSignalBlocker block_resampling(batch_resampling_combo_box_);
+    const int resampling = raster && continuous ? task_state_.batch_defaults.resampling
+        : static_cast<int>(sampling::RasterResampling::kNearest);
+    batch_resampling_combo_box_->setCurrentIndex(batch_resampling_combo_box_->findData(resampling));
+    batch_resampling_combo_box_->setEnabled(raster && continuous && !is_batch_running_);
+    const bool needs_study_area = requires_area || (operation == sampling::BatchOperation::kProcess
+        && batch_clip_mode_combo_box_->currentData().toInt() != static_cast<int>(sampling::BatchClipMode::kNone));
     batch_study_area_line_edit_->setEnabled(needs_study_area && !is_batch_running_);
     browse_batch_study_area_button_->setEnabled(needs_study_area && !is_batch_running_);
     batch_output_directory_line_edit_->setEnabled(
@@ -592,6 +650,7 @@ void RemoteSamplingValidator::AddBatchTaskRow(
                             batch_clip_mode_combo_box_->currentData());
     operation_item->setData(kBatchStudyAreaRole,
                             batch_study_area_line_edit_->text().trimmed());
+    operation_item->setData(kBatchRasterContentRole, batch_raster_content_combo_box_->currentData());
     operation_item->setData(kBatchResamplingRole,
                             batch_resampling_combo_box_->currentData());
     batch_task_table_widget_->setItem(row, kBatchTaskTypeColumn, operation_item);
@@ -713,6 +772,7 @@ void RemoteSamplingValidator::HandleRemoveBatchTask() {
     if (status == sampling::BatchJobStatus::kQueued
         || status == sampling::BatchJobStatus::kFailed
         || status == sampling::BatchJobStatus::kCancelled) {
+        batch_snapshots_.remove(batch_task_table_widget_->item(row, kBatchTaskIdColumn)->text().toInt());
         batch_task_table_widget_->removeRow(row);
         UpdateBatchButtons();
     }
@@ -764,11 +824,10 @@ bool RemoteSamplingValidator::BuildBatchRequests(
             settings->data(kBatchClipModeRole).toInt());
         request.resampling = static_cast<sampling::RasterResampling>(
             settings->data(kBatchResamplingRole).toInt());
-        request.raster_content = request.resampling
-                == sampling::RasterResampling::kNearest
-            ? sampling::RasterContentType::kClassification
-            : sampling::RasterContentType::kContinuous;
+        request.raster_content = static_cast<sampling::RasterContentType>(
+            settings->data(kBatchRasterContentRole).toInt());
         request.study_area_path = settings->data(kBatchStudyAreaRole).toString();
+        request = sampling::EffectiveBatchRequest(request);
         if (request.clip_mode == sampling::BatchClipMode::kMatchedStudyArea) {
             const QString directory_key =
                 QDir(request.study_area_path).absolutePath().toCaseFolded();
@@ -812,12 +871,60 @@ bool RemoteSamplingValidator::BuildBatchRequests(
         }
         requests->push_back(request);
     }
-    return remote_sampling_validator_internal::ValidateUniqueBatchOutputPaths(
-        *requests, error_message);
+    return true;
+}
+
+bool RemoteSamplingValidator::ConfirmBatchOutputs(
+    QVector<sampling::BatchJobRequest>* requests) {
+    // Include inputs outside this submission, e.g. a waiting row during retry.
+    QStringList protected_inputs;
+    for (int row = 0; row < batch_task_table_widget_->rowCount(); ++row) {
+        const auto* settings = batch_task_table_widget_->item(row, kBatchTaskTypeColumn);
+        const auto input = batch_task_table_widget_->item(row, kBatchTaskInputColumn)->text();
+        protected_inputs.append(input);
+        sampling::BatchJobRequest queued;
+        queued.operation = static_cast<sampling::BatchOperation>(settings->data(kBatchOperationRole).toInt());
+        queued.clip_mode = static_cast<sampling::BatchClipMode>(settings->data(kBatchClipModeRole).toInt());
+        queued.study_area_path = settings->data(kBatchStudyAreaRole).toString();
+        queued = sampling::EffectiveBatchRequest(queued);
+        if (queued.clip_mode == sampling::BatchClipMode::kMatchedStudyArea) {
+            const QDir dir(queued.study_area_path);
+            const auto base = QFileInfo(input).completeBaseName();
+            for (const auto* ext : {".shp", ".gpkg", ".geojson", ".json"}) {
+                protected_inputs.append(dir.filePath(base + ext));
+            }
+        } else if (!queued.study_area_path.isEmpty()) {
+            protected_inputs.append(queued.study_area_path);
+        }
+    }
+
+    QStringList existing;
+    const auto validation = sampling::DatasetInspector::ValidateBatchPaths(
+        *requests, &existing, protected_inputs);
+    if (!validation.ok) {
+        QMessageBox::warning(this, tr("批处理预检失败"), validation.message);
+        return false;
+    }
+    if (!existing.isEmpty()) {
+        QStringList files;
+        for (const auto& file : existing) files.append(QDir::toNativeSeparators(file));
+        QMessageBox prompt(QMessageBox::Warning, tr("确认覆盖已有成果"),
+            tr("以下 %1 个文件已存在，继续将覆盖原文件。可取消并更换输出目录。\n%2")
+                .arg(files.size()).arg(files.mid(0, 4).join('\n')),
+            QMessageBox::Yes | QMessageBox::Cancel, this);
+        prompt.setTextFormat(Qt::PlainText);
+        if (files.size() > 4) prompt.setDetailedText(files.join('\n'));
+        prompt.button(QMessageBox::Yes)->setText(tr("确认覆盖"));
+        prompt.button(QMessageBox::Cancel)->setText(tr("取消"));
+        prompt.setDefaultButton(QMessageBox::Cancel);
+        if (prompt.exec() != QMessageBox::Yes) return false;
+    }
+    for (auto& request : *requests) request.approved_outputs = existing;
+    return true;
 }
 
 void RemoteSamplingValidator::HandleStartBatchTasks() {
-    if (is_batch_running_ || batch_job_runner_ == nullptr) {
+    if (is_sampling_busy_ || is_batch_running_ || batch_job_runner_ == nullptr) {
         return;
     }
     QVector<sampling::BatchJobRequest> requests;
@@ -851,15 +958,38 @@ void RemoteSamplingValidator::HandleStartBatchTasks() {
             request.sampling_parameters = parameters;
         }
     }
+    if (!ConfirmBatchOutputs(&requests)) return;
     CaptureBatchDefaults();
-    batch_job_runner_->SetMaximumConcurrency(batch_concurrency_spin_box_->value());
+    SubmitBatchRequests(requests, batch_concurrency_spin_box_->value());
+}
+
+void RemoteSamplingValidator::SubmitBatchRequests(
+    const QVector<sampling::BatchJobRequest>& requests, int concurrency) {
+    if (requests.isEmpty() || is_sampling_busy_ || is_batch_running_) return;
+    for (const auto& request : requests) {
+        auto snapshot = request;
+        snapshot.approved_outputs.clear();
+        batch_snapshots_.insert(request.id, snapshot);
+        const int row = FindBatchTaskRow(request.id);
+        SetBatchTaskStatus(row, sampling::BatchJobStatus::kQueued, 0, QString());
+        batch_task_table_widget_->item(row, kBatchTaskCompletionTimeColumn)->setText(QString());
+        batch_task_table_widget_->item(row, kBatchTaskSampleCountColumn)->setText(QString());
+        auto* output = batch_task_table_widget_->item(row, kBatchTaskOutputColumn);
+        output->setText(request.output_path);
+        output->setToolTip(request.output_path);
+    }
+    batch_completed_ = batch_failed_ = batch_cancelled_ = 0;
+    batch_cancel_requested_ = false;
+    batch_job_runner_->SetMaximumConcurrency(concurrency);
     is_batch_running_ = true;
     UpdateBatchButtons();
+    RefreshSamplingDesign();
     batch_job_runner_->Submit(requests);
 }
 
 void RemoteSamplingValidator::HandleCancelBatchTasks() {
     if (batch_job_runner_ != nullptr && is_batch_running_) {
+        batch_cancel_requested_ = true;
         batch_job_runner_->CancelAll();
         cancel_batch_tasks_button_->setEnabled(false);
         statusBar()->showMessage(tr("正在取消批处理任务……"));
@@ -867,24 +997,27 @@ void RemoteSamplingValidator::HandleCancelBatchTasks() {
 }
 
 void RemoteSamplingValidator::HandleRetryFailedBatchTasks() {
-    if (is_batch_running_) {
-        return;
-    }
-    bool found = false;
+    if (is_sampling_busy_ || is_batch_running_ || !batch_job_runner_) return;
+    QVector<sampling::BatchJobRequest> retry;
     for (int row = 0; row < batch_task_table_widget_->rowCount(); ++row) {
         const auto status = BatchTaskStatusAt(row);
-        if (status == sampling::BatchJobStatus::kFailed
-            || status == sampling::BatchJobStatus::kCancelled) {
-            SetBatchTaskStatus(row, sampling::BatchJobStatus::kQueued, 0, QString());
-            batch_task_table_widget_->item(row, kBatchTaskCompletionTimeColumn)
-                ->setText(QString());
-            found = true;
+        if (status != sampling::BatchJobStatus::kFailed &&
+            status != sampling::BatchJobStatus::kCancelled) continue;
+        const int id = batch_task_table_widget_->item(row, kBatchTaskIdColumn)->text().toInt();
+        const auto snapshot = batch_snapshots_.constFind(id);
+        if (snapshot == batch_snapshots_.cend()) {
+            QMessageBox::warning(this, tr("无法重试"), tr("任务 %1 缺少原始参数，请重新添加。").arg(id));
+            return;
         }
+        const auto validation = sampling::DatasetInspector::ValidateRequest(*snapshot, nullptr);
+        if (!validation.ok) {
+            QMessageBox::warning(this, tr("批处理重试预检失败"), tr("任务 %1：%2").arg(id).arg(validation.message));
+            return;
+        }
+        retry.append(*snapshot);
     }
-    UpdateBatchButtons();
-    if (found) {
-        HandleStartBatchTasks();
-    }
+    if (!ConfirmBatchOutputs(&retry)) return;
+    SubmitBatchRequests(retry, batch_concurrency_spin_box_->value());
 }
 
 void RemoteSamplingValidator::HandleShowBatchError() {
@@ -932,10 +1065,11 @@ void RemoteSamplingValidator::UpdateBatchButtons() {
     add_batch_task_button_->setEnabled(!is_batch_running_);
     remove_batch_task_button_->setEnabled(!is_batch_running_ && removable);
     clear_queued_batch_tasks_button_->setEnabled(!is_batch_running_ && queued > 0);
-    start_batch_tasks_button_->setEnabled(!is_batch_running_ && queued > 0);
-    cancel_batch_tasks_button_->setEnabled(is_batch_running_);
+    const bool idle = !is_sampling_busy_ && !is_batch_running_;
+    start_batch_tasks_button_->setEnabled(idle && queued > 0);
+    cancel_batch_tasks_button_->setEnabled(is_batch_running_ && !batch_cancel_requested_);
     retry_failed_batch_tasks_button_->setEnabled(
-        !is_batch_running_ && (failed > 0 || cancelled > 0));
+        idle && (failed > 0 || cancelled > 0));
     show_batch_error_button_->setEnabled(has_error);
     batch_summary_label_->setText(
         tr("共 %1 | 等待 %2 | 运行 %3 | 完成 %4 | 失败 %5 | 取消 %6")
@@ -944,12 +1078,13 @@ void RemoteSamplingValidator::UpdateBatchButtons() {
     batch_availability_label_->setVisible(is_batch_running_);
     batch_availability_label_->setText(
         is_batch_running_ ? tr("任务运行期间配置已锁定。") : QString());
-    if (new_task_action_ != nullptr) new_task_action_->setEnabled(!is_batch_running_);
-    if (open_task_action_ != nullptr) open_task_action_->setEnabled(!is_batch_running_);
-    if (convert_vector_file_action_ != nullptr)
-        convert_vector_file_action_->setEnabled(!is_batch_running_);
-    if (convert_raster_file_action_ != nullptr)
-        convert_raster_file_action_->setEnabled(!is_batch_running_);
+    if (new_task_action_) new_task_action_->setEnabled(idle && !Seed47Busy());
+    if (open_task_action_) open_task_action_->setEnabled(idle && !Seed47Busy());
+    for (auto* action : {add_classification_map_action_,
+                         add_study_area_action_, import_sample_points_action_,
+                         convert_vector_file_action_, convert_raster_file_action_}) {
+        if (action) action->setEnabled(idle);
+    }
 }
 
 void RemoteSamplingValidator::CaptureBatchDefaults() {
@@ -970,8 +1105,10 @@ void RemoteSamplingValidator::CaptureBatchDefaults() {
     task_state_.batch_defaults.output_directory =
         batch_output_directory_line_edit_->text().trimmed();
     task_state_.batch_defaults.concurrency = batch_concurrency_spin_box_->value();
-    task_state_.batch_defaults.resampling =
-        batch_resampling_combo_box_->currentData().toInt();
+    if (batch_resampling_combo_box_->isEnabled()) {
+        task_state_.batch_defaults.resampling =
+            batch_resampling_combo_box_->currentData().toInt();
+    }
     const BatchDefaultsState& current = task_state_.batch_defaults;
     const bool changed = previous.operation != current.operation
         || previous.dataset_type != current.dataset_type
@@ -991,7 +1128,8 @@ void RemoteSamplingValidator::RestoreBatchDefaults() {
     if (batch_operation_combo_box_ == nullptr) {
         return;
     }
-    const BatchDefaultsState& defaults = task_state_.batch_defaults;
+    const QScopedValueRollback<bool> restoring(is_restoring_state_, true);
+    const BatchDefaultsState defaults = task_state_.batch_defaults;
     auto set_data = [](QComboBox* combo, int value) {
         const int index = combo->findData(value);
         if (index >= 0) combo->setCurrentIndex(index);
@@ -1004,15 +1142,33 @@ void RemoteSamplingValidator::RestoreBatchDefaults() {
     batch_study_area_line_edit_->setText(defaults.study_area_path);
     batch_output_directory_line_edit_->setText(defaults.output_directory);
     batch_concurrency_spin_box_->setValue(qBound(1, defaults.concurrency, 8));
-    set_data(batch_resampling_combo_box_, defaults.resampling);
+    batch_raster_content_combo_box_->setCurrentIndex(0);
+    UpdateBatchOperationControls();
 }
 
 void RemoteSamplingValidator::SubmitConversionJob(
     const sampling::BatchJobRequest& source_request) {
-    if (is_batch_running_ || batch_job_runner_ == nullptr) {
+    if (is_sampling_busy_ || is_batch_running_ || batch_job_runner_ == nullptr) {
         return;
     }
-    sampling::BatchJobRequest request = source_request;
+    QVector<sampling::BatchJobRequest> conversion{source_request};
+    auto& request = conversion.first();
+    statusBar()->clearMessage();
+    if (request.dataset_type == sampling::BatchDatasetType::kVector) {
+        const auto resolved = sampling::VectorBatchProcessor::ResolveOutput(&request);
+        if (!resolved.ok) {
+            QMessageBox::warning(this, tr("矢量转换预检失败"), resolved.message);
+            return;
+        }
+        if (request.output_path != source_request.output_path) {
+            const auto answer = QMessageBox::question(this, tr("确认转换格式"),
+                tr("所选格式无法完整保留图层或字段。是否改用 GeoPackage？\n%1")
+                    .arg(QDir::toNativeSeparators(request.output_path)),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (answer != QMessageBox::Yes) return;
+        }
+    }
+    if (!ConfirmBatchOutputs(&conversion)) return;
     const QString output_directory = QFileInfo(request.output_path).absolutePath();
     AddBatchTaskRow(request.input_path, output_directory);
     const int row = batch_task_table_widget_->rowCount() - 1;
@@ -1027,12 +1183,10 @@ void RemoteSamplingValidator::SubmitConversionJob(
     settings->setData(kBatchTargetCrsRole, request.target_crs);
     settings->setData(kBatchClipModeRole, static_cast<int>(request.clip_mode));
     settings->setData(kBatchStudyAreaRole, request.study_area_path);
+    settings->setData(kBatchRasterContentRole, static_cast<int>(request.raster_content));
     settings->setData(kBatchResamplingRole,
                       static_cast<int>(request.resampling));
     batch_task_table_widget_->item(row, kBatchTaskOutputColumn)
         ->setText(request.output_path);
-    batch_job_runner_->SetMaximumConcurrency(1);
-    is_batch_running_ = true;
-    UpdateBatchButtons();
-    batch_job_runner_->Submit({request});
+    SubmitBatchRequests({request}, 1);
 }

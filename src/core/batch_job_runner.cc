@@ -137,7 +137,7 @@ BatchJobResult RunSampling(
             update.percent = task.progress;
             update.stage = "Sampling ROI";
             progress(update);
-        });
+        }, request.approved_outputs);
     if (!tasks.isEmpty()
         && tasks.front().status == BatchTaskStatus::kCompleted) {
         BatchJobResult result = BaseResult(request);
@@ -173,13 +173,16 @@ BatchJobResult RunAccuracyReport(
             update.percent = task.progress;
             update.stage = "Generating accuracy report";
             progress(update);
-        });
+        }, request.approved_outputs);
     if (!tasks.isEmpty()
         && tasks.front().status == BatchTaskStatus::kCompleted) {
         BatchJobResult result = BaseResult(request);
         result.status = BatchJobStatus::kCompleted;
         result.output_path = tasks.front().output_path;
         result.processed_count = tasks.front().total_samples;
+        if (!tasks.front().exclusion_summary.isEmpty()) {
+            result.warnings.append(tasks.front().exclusion_summary);
+        }
         result.skipped_count =
             tasks.front().total_samples - tasks.front().confirmed_samples;
         return result;
@@ -205,6 +208,8 @@ BatchJobResult Dispatch(
     if (request.operation == BatchOperation::kImport) {
         return RunImport(request, cancellation);
     }
+    const auto paths = DatasetInspector::ValidateBatchPaths({request});
+    if (!paths.ok) return FailedResult(request, paths.message);
     if (request.operation == BatchOperation::kSample) {
         return RunSampling(request, cancellation, progress);
     }
@@ -384,20 +389,23 @@ void BatchJobRunner::Submit(const QVector<BatchJobRequest>& requests) {
     EnsureGdalInitialized();
     QVector<std::shared_ptr<Private::Job>> valid_jobs;
     QVector<QPair<std::shared_ptr<Private::Job>, BatchJobResult>> rejected_jobs;
+    const auto paths = DatasetInspector::ValidateBatchPaths(requests);
     QHash<int, int> identifier_counts;
     for (const BatchJobRequest& request : requests) {
         ++identifier_counts[request.id];
     }
     for (const BatchJobRequest& request : requests) {
         auto job = std::make_shared<Private::Job>();
-        job->request = request;
+        job->request = EffectiveBatchRequest(request);
         OperationResult validation;
-        if (identifier_counts.value(request.id) != 1) {
+        if (!paths.ok) {
+            validation = paths;
+        } else if (identifier_counts.value(request.id) != 1) {
             validation = OperationResult::Fail(
                 "Batch job identifiers must be unique within a submission");
         } else {
             validation = ValidateRunnerRequest(
-                request, &job->preflight_warnings);
+                job->request, &job->preflight_warnings);
         }
         if (validation.ok) {
             valid_jobs.push_back(job);

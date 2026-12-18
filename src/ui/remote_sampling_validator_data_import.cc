@@ -328,10 +328,6 @@ bool RemoteSamplingValidator::TrySetRasterDisplayData(
         return false;
     }
 
-    if (fit_classification_action_ != nullptr) {
-        fit_classification_action_->setEnabled(true);
-    }
-
     AppendLog(
         tr("[地图] 分类图显示数据更新成功：%1")
         .arg(QDir::toNativeSeparators(
@@ -359,10 +355,6 @@ bool RemoteSamplingValidator::TrySetStudyAreaDisplayData(
             source_path,
             display_error);
         return false;
-    }
-
-    if (fit_study_area_action_ != nullptr) {
-        fit_study_area_action_->setEnabled(true);
     }
 
     AppendLog(
@@ -691,6 +683,7 @@ void RemoteSamplingValidator::ApplyStudyAreaLoadResult(
 
 void RemoteSamplingValidator::
 HandleAddClassificationMap() {
+	if (is_sampling_busy_) return;
 	if (is_batch_running_) {
 		QMessageBox::information(
 			this,
@@ -740,6 +733,7 @@ HandleAddClassificationMap() {
 bool RemoteSamplingValidator::
 LoadClassificationMap(
 	const QString& file_path) {
+	if (is_sampling_busy_) return false;
 	const QString absolute_path =
 		QFileInfo(file_path).absoluteFilePath();
 
@@ -964,6 +958,7 @@ LoadClassificationMap(
 	}
 
 	// 最后提交底层 Reader。
+	++sampling_generation_;
 	raster_reader_ =
 		std::move(candidate_reader);
 
@@ -989,6 +984,7 @@ LoadClassificationMap(
 
 void RemoteSamplingValidator::
 HandleAddStudyArea() {
+	if (is_sampling_busy_) return;
 	QString initial_directory;
 	if (is_batch_running_) {
 		QMessageBox::information(
@@ -1037,6 +1033,7 @@ HandleStudyAreaLoadRequested(
 bool RemoteSamplingValidator::
 LoadStudyArea(
 	const QString& file_path) {
+	if (is_sampling_busy_) return false;
 	if (raster_reader_ == nullptr ||
 		!raster_reader_->IsOpen()) {
 		ShowStudyAreaError(
@@ -1155,6 +1152,7 @@ LoadStudyArea(
 		roi_info =
 		candidate_reader->info();
 
+	++sampling_generation_;
 	vector_reader_ =
 		std::move(candidate_reader);
 
@@ -1179,6 +1177,7 @@ LoadStudyArea(
 
 void RemoteSamplingValidator::
 HandleImportSamplePoints() {
+	if (is_sampling_busy_) return;
 	if (is_batch_running_) {
 		QMessageBox::information(
 			this,
@@ -1375,6 +1374,7 @@ HandleExportSamplePoints() {
 bool RemoteSamplingValidator::LoadSamplePoints(
 	const QString& file_path,
 	const QString& explicit_source_crs) {
+	if (is_sampling_busy_) return false;
 	if (raster_reader_ == nullptr ||
 		!raster_reader_->IsOpen()) {
 		ShowSamplePointsError(
@@ -1670,6 +1670,7 @@ bool RemoteSamplingValidator::LoadSamplePoints(
 	task_state_.sample_coordinate_crs_wkt =
 		next_sample_coordinate_crs_wkt;
 
+	++sampling_generation_;
 	task_state_.samples =
 		std::move(next_samples);
 

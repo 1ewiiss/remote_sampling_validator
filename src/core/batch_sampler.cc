@@ -50,7 +50,8 @@ OperationResult BatchSampler::Run(
     const SamplingParameters& parameters,
     QVector<BatchSamplingTask>* tasks,
     const BatchCancellationToken& cancellation,
-    const BatchSamplingProgressCallback& progress_callback) {
+    const BatchSamplingProgressCallback& progress_callback,
+    const QStringList& approved_outputs) {
     if (tasks == nullptr) {
         return OperationResult::Fail("Batch task output is null");
     }
@@ -100,11 +101,8 @@ OperationResult BatchSampler::Run(
         task.status = BatchTaskStatus::kRunning;
         task.progress = 10;
         Notify(task, progress_callback);
-        const QString base_name = QFileInfo(task.input_path).completeBaseName();
-        task.output_path = QDir(absolute_output_directory).filePath(
-            QString("%1_%2_samples.csv")
-                .arg(task.task_id, 3, 10, QLatin1Char('0'))
-                .arg(base_name.isEmpty() ? QString("roi") : base_name));
+        task.output_path = BatchCsvPath(
+            BatchOperation::kSample, absolute_output_directory, task.input_path, task.task_id);
 
         VectorReader roi_reader;
         OperationResult result = roi_reader.OpenRoi(
@@ -182,6 +180,10 @@ OperationResult BatchSampler::Run(
             Notify(task, progress_callback);
             *tasks = std::move(next_tasks);
             return OperationResult::Fail("Batch sampling cancelled");
+        }
+        if (result.ok && QFileInfo::exists(task.output_path)
+            && !approved_outputs.contains(task.output_path)) {
+            result = OperationResult::Fail(QStringLiteral("未确认覆盖样本文件：") + task.output_path);
         }
         if (result.ok) {
             result = writer.Commit();

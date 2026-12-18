@@ -33,12 +33,12 @@ def _parameters(value):
     low, high = value.get("t_low"), value.get("t_review")
     mode = value.get("review_mode")
     if not (_ratio(low) and _ratio(high) and low < high and mode in ("random", "full")):
-        raise ValueError("invalid risk thresholds or review mode")
+        raise ValueError("请检查核验方式和风险上限，须满足 0 ≤ 低风险上限 < 中风险上限 ≤ 1。")
     parameters = {"t_low": low, "t_review": high, "review_mode": mode}
     if mode == "random":
         ratios = value.get("review_ratios")
         if not isinstance(ratios, dict) or not all(_ratio(ratios.get(group)) for group in ("low", "medium")):
-            raise ValueError("invalid low or medium review ratio")
+            raise ValueError("低风险和中风险核验比例须在 0 到 1 之间。")
         parameters["review_ratios"] = {group: ratios[group] for group in ("low", "medium")}
     return parameters
 
@@ -63,7 +63,7 @@ def _group_points(result, parameters):
     width, height = grid["width"], grid["height"]
     points = result["points"]
     if not 0 < len(points) <= 800 or result["budget"] != len(points):
-        raise ValueError("invalid review sample budget")
+        raise ValueError("请检查目标样点数是否与实际样点数一致，且在 1 到 800 之间。")
 
     cells = defaultdict(list)
     point_groups = {}
@@ -254,13 +254,13 @@ def _workbook(sheets):
 def _instructions(result, year, legend, plan):
     settings = plan["parameters"]
     rows = [
-        ("Seed 47 解译表说明", None),
+        ("样点解译说明", None),
         ("job_id（任务 ID）", result["job_id"]),
         ("抽样运行 ID", result["run_id"]),
         ("产品年份", year),
         ("低风险上限", settings["t_low"]),
         ("中风险上限", settings["t_review"]),
-        ("核验方式", "全量核验" if settings["review_mode"] == "full" else "随机核验"),
+        ("核验方式", "全量核验" if settings["review_mode"] == "full" else "分层随机核验"),
         ("核验种子", plan["audit_seed"]),
     ]
     if settings["review_mode"] == "random":
@@ -270,7 +270,7 @@ def _instructions(result, year, legend, plan):
         ])
     rows.extend([
         ("分组规则", "低风险包含低风险上限。中风险包含中风险上限。超过中风险上限为高风险。"),
-        ("核验规则", "全量模式和高风险组逐点核验。随机模式下，中低风险按原抽样层和解译组抽查，每个非空单元至少核验一点。"),
+        ("核验规则", "全量核验需填齐所有样点。分层随机核验时，高风险全部必填，低、中风险按原抽样层分组，每个非空组至少核验一点。"),
         ("required", "TRUE 表示必填。FALSE 点可补填。"),
         ("reference_code", "填写下方图例中的整数参考地类编码。编码 0 有独立含义。未解译的可选点留空。"),
         ("image_date、notes", "可填写影像日期、判读依据及备注。"),

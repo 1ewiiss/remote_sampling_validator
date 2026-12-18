@@ -2,13 +2,17 @@
 #define SRC_CORE_ATOMIC_OUTPUT_H_
 
 #include <QString>
+#include <QStringList>
 
 #include "core_types.h"
 
 namespace sampling {
 
+// Only known dataset components can participate in replacement or rollback.
+QStringList ShapefilePaths(const QString& path);
+
 // Owns a temporary output in the destination directory and publishes it only
-// after validation succeeds. Shapefile mode treats all same-basename members
+// after validation succeeds. Shapefile mode treats recognized components
 // as one transaction so callers never observe a partially replaced dataset.
 /**
  * @brief Owns a temporary output and publishes it transactionally.

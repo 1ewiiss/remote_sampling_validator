@@ -12,6 +12,9 @@ namespace sampling {
 // execute on different worker threads.
 class VectorBatchProcessor {
 public:
+    // Resolve a potential format fallback before asking about existing files.
+    static OperationResult ResolveOutput(BatchJobRequest* request);
+
     static BatchJobResult Run(
         const BatchJobRequest& request,
         const BatchCancellationToken& cancellation,

@@ -295,8 +295,9 @@ void MapCanvas::paintEvent(
         Qt::AlignHCenter |
         Qt::AlignTop |
         Qt::TextWordWrap,
-        tr("请从工具栏添加分类图，"
-            "或使用“数据”菜单导入数据。"));
+        accessibleDescription().isEmpty()
+            ? tr("请从工具栏添加分类图，或使用“数据”菜单导入数据。")
+            : accessibleDescription());
 }
 
 bool MapCanvas::SetRasterLayer(
@@ -680,6 +681,10 @@ bool MapCanvas::SetSamplePoints(
     return true;
 }
 
+void MapCanvas::SetLayersChangedCallback(std::function<void()> callback) {
+    layers_changed_ = std::move(callback);
+}
+
 void MapCanvas::SetSampleSelectedCallback(
     SampleSelectedCallback callback) {
     sample_selected_callback_ =
@@ -854,6 +859,7 @@ void MapCanvas::ClearAllLayers() {
     resetTransform();
     scene_->setSceneRect(QRectF());
     scene_->update();
+    if (layers_changed_) layers_changed_();
 }
 
 void MapCanvas::SetLayerVisible(
@@ -1331,6 +1337,7 @@ void MapCanvas::ApplyCurrentFitMode() {
 }
 
 void MapCanvas::UpdateSceneRect() {
+    if (layers_changed_) layers_changed_();
     const QRectF loaded_extent =
         LoadedLayersExtent();
 

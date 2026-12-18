@@ -52,7 +52,8 @@ public:
         const SamplingParameters& parameters,
         QVector<BatchSamplingTask>* tasks,
         const BatchCancellationToken& cancellation,
-        const BatchSamplingProgressCallback& progress_callback);
+        const BatchSamplingProgressCallback& progress_callback,
+        const QStringList& approved_outputs = {});
 };
 
 }  // namespace sampling

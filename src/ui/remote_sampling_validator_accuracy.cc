@@ -83,7 +83,7 @@ CreateAccuracyEvaluationPage() {
 	top_layout->setSpacing(8);
 
 	auto* title_label =
-		new QLabel(tr("精度评价报告"), page);
+		new QLabel(tr("样本精度报告"), page);
 
 	UiTheme::SetTextRole(
 		title_label,
@@ -110,7 +110,7 @@ CreateAccuracyEvaluationPage() {
 	accuracy_empty_state_label_->setWordWrap(true);
 	accuracy_empty_state_label_->setMinimumHeight(42);
 	accuracy_empty_state_label_->setAccessibleName(
-		tr("精度报告状态"));
+		tr("样本精度报告状态"));
 
 	UiTheme::SetTextRole(
 		accuracy_empty_state_label_,
@@ -127,7 +127,7 @@ CreateAccuracyEvaluationPage() {
 	generate_accuracy_report_button_->setObjectName(
 		"generate_accuracy_report_button");
 	generate_accuracy_report_button_->setToolTip(
-		tr("根据当前已确认样本生成最新精度评价报告。"));
+		tr("根据当前已确认的样本生成样本精度报告。"));
 
 	UiTheme::SetControlRole(
 		generate_accuracy_report_button_,
@@ -170,7 +170,7 @@ CreateAccuracyEvaluationPage() {
 	accuracy_summary_label_->setTextInteractionFlags(
 		Qt::TextSelectableByMouse);
 	accuracy_summary_label_->setAccessibleName(
-		tr("精度报告核心指标"));
+		tr("样本精度报告核心指标"));
 
 	QFont summary_font(QStringLiteral("Segoe UI"));
 	summary_font.setPixelSize(15);
@@ -494,7 +494,7 @@ CreateAccuracyEvaluationPage() {
 	accuracy_evaluation_page_index_ =
 		task_tab_widget_->addTab(
 			scroll_area,
-			tr("精度评价"));
+			tr("样本精度评估"));
 
 	RefreshAccuracyEvaluationPage();
 }
@@ -545,12 +545,12 @@ RefreshAccuracyEvaluationPage() {
 	export_interpretation_results_button_->setToolTip(
 		availability.can_export_interpretations
 		? tr("仅导出已完成解译的样本，"
-			"自动排除 Pending 样本。")
+			"自动排除待确认样本。")
 		: tr("当前没有已完成解译的样本。"));
 
 	export_accuracy_report_button_->setToolTip(
 		availability.can_export_accuracy
-		? tr("导出当前有效的精度评价报告。")
+		? tr("导出当前有效的样本精度报告。")
 		: tr("当前没有有效的精度报告，"
 			"请先生成或重新生成报告。"));
 
@@ -1040,11 +1040,11 @@ InvalidateAccuracyReport(
 	}
 
 	AppendLog(
-		tr("[精度评价][旧报告] %1")
+		tr("[样本精度评估][旧报告] %1")
 		.arg(reason));
 
 	statusBar()->showMessage(
-		tr("旧精度报告已失效，请重新生成"),
+		tr("旧样本精度报告已失效，请重新生成"),
 		5000);
 }
 
@@ -1079,6 +1079,10 @@ ClearAccuracyReport(
 
 void RemoteSamplingValidator::
 HandleGenerateAccuracyReport() {
+	if (!MaybeResolveUnsavedReview()) {
+		return;
+	}
+
 	const auto set_generation_failure_state =
 		[this](const QString& reason) {
 		if (accuracy_empty_state_label_ == nullptr ||
@@ -1119,11 +1123,11 @@ HandleGenerateAccuracyReport() {
 		set_generation_failure_state(reason);
 
 		AppendLog(
-			tr("[精度评价][错误] %1")
+			tr("[样本精度评估][错误] %1")
 			.arg(reason));
 
 		statusBar()->showMessage(
-			tr("无法生成精度报告：没有样本"),
+			tr("无法生成样本精度报告：没有样本"),
 			5000);
 
 		return;
@@ -1134,7 +1138,7 @@ HandleGenerateAccuracyReport() {
 			task_state_.samples);
 
 	const QString filter_summary =
-		tr("有效=%1；排除 Pending=%2；"
+		tr("有效=%1；排除待确认样本=%2；"
 			"无效 ground_truth_label=%3；"
 			"质量 E=%4；无效 classified_label=%5")
 		.arg(selection.eligible_samples.size())
@@ -1144,25 +1148,25 @@ HandleGenerateAccuracyReport() {
 		.arg(selection.invalid_classified_label_count);
 
 	AppendLog(
-		tr("[精度评价] 样本过滤完成；%1")
+		tr("[样本精度评估] 样本过滤完成；%1")
 		.arg(filter_summary));
 
 	if (selection.eligible_samples.isEmpty()) {
 		const QString message =
-			tr("没有符合精度评价规则的样本；%1")
+			tr("没有符合样本精度评估规则的样本；%1")
 			.arg(filter_summary);
 
 		set_generation_failure_state(
-			tr("没有符合精度评价规则的确认样本。"
+			tr("没有符合样本精度评估规则的确认样本。"
 				"请返回“样本确认”，检查人工类别、"
 				"确认状态、质量等级和原分类值。"));
 
 		AppendLog(
-			tr("[精度评价][错误] %1")
+			tr("[样本精度评估][错误] %1")
 			.arg(message));
 
 		statusBar()->showMessage(
-			tr("无法生成精度报告：没有有效确认样本"),
+			tr("无法生成样本精度报告：没有有效确认样本"),
 			5000);
 
 		return;
@@ -1180,11 +1184,11 @@ HandleGenerateAccuracyReport() {
 					.arg(message));
 
 				AppendLog(
-					tr("[精度评价][错误] %1")
+					tr("[样本精度评估][错误] %1")
 					.arg(message));
 
 				statusBar()->showMessage(
-					tr("精度报告生成失败，已保留旧报告"),
+					tr("样本精度报告生成失败，已保留旧报告"),
 					5000);
 		};
 
@@ -1230,7 +1234,7 @@ HandleGenerateAccuracyReport() {
 		selection.eligible_samples.size(),
 		&report_error)) {
 		show_generation_failure(
-			tr("同学 B 返回的报告结构无效：%1")
+			tr("样本精度报告结构无效：%1")
 			.arg(report_error));
 		return;
 	}
@@ -1249,7 +1253,7 @@ HandleGenerateAccuracyReport() {
 	MarkDirty();
 
 	AppendLog(
-		tr("[精度评价] 报告生成成功；"
+		tr("[样本精度评估] 报告生成成功；"
 			"总样本数=%1；精度有效样本=%2；"
 			"总体精度=%3；Kappa=%4")
 		.arg(task_state_.accuracy_report.total_samples)
@@ -1260,7 +1264,7 @@ HandleGenerateAccuracyReport() {
 			task_state_.accuracy_report.kappa)));
 
 	statusBar()->showMessage(
-		tr("精度报告生成成功，有效样本 %1 个")
+		tr("样本精度报告生成成功，有效样本 %1 个")
 		.arg(
 			task_state_.accuracy_report.confirmed_samples),
 		5000);
@@ -1350,13 +1354,13 @@ HandleExportInterpretationResults() {
 			absolute_path);
 
 	AppendLog(
-		tr("[解译结果] CSV 导出成功；路径=%1；已导出=%2；Pending=%3")
+		tr("[解译结果] CSV 导出成功；路径=%1；已导出=%2；待确认=%3")
 		.arg(display_path)
 		.arg(exported_count)
 		.arg(pending_count));
 
 	statusBar()->showMessage(
-		tr("已导出 %1 条解译结果，排除 %2 条 Pending 样本")
+		tr("已导出 %1 条解译结果，排除 %2 条待确认样本")
 		.arg(exported_count)
 		.arg(pending_count),
 		5000);
@@ -1364,12 +1368,16 @@ HandleExportInterpretationResults() {
 
 void RemoteSamplingValidator::
 HandleExportAccuracyReport() {
+	if (!MaybeResolveUnsavedReview()) {
+		return;
+	}
+
 	if (!task_state_.has_valid_accuracy_report ||
 		!HasAccuracyReportData(
 			task_state_.accuracy_report)) {
 		QMessageBox::warning(
 			this,
-			tr("无法导出精度报告"),
+			tr("无法导出样本精度报告"),
 			tr("当前没有有效的精度报告，"
 				"请先重新生成报告。"));
 		return;
@@ -1390,14 +1398,14 @@ HandleExportAccuracyReport() {
 	QString file_path =
 		SelectCsvExportPath(
 			this,
-			tr("导出精度报告"),
+			tr("导出样本精度报告"),
 			initial_path);
 
 	// 用户取消时仅显示轻量状态栏反馈，
 	// 不写日志、不修改 report_path，也不改变报告有效状态。
 	if (file_path.isEmpty()) {
 		statusBar()->showMessage(
-			tr("已取消导出精度报告"),
+			tr("已取消导出样本精度报告"),
 			3000);
 		return;
 	}
@@ -1421,7 +1429,7 @@ HandleExportAccuracyReport() {
 	if (!result.ok) {
 		QMessageBox::warning(
 			this,
-			tr("精度报告导出失败"),
+			tr("样本精度报告导出失败"),
 			tr("无法导出到：\n%1\n\n原因：%2")
 			.arg(
 				QDir::toNativeSeparators(
@@ -1429,7 +1437,7 @@ HandleExportAccuracyReport() {
 				result.message));
 
 		AppendLog(
-			tr("[精度评价][错误] 报告导出失败；"
+			tr("[样本精度评估][错误] 报告导出失败；"
 				"路径=%1；原因=%2")
 			.arg(
 				QDir::toNativeSeparators(
@@ -1437,7 +1445,7 @@ HandleExportAccuracyReport() {
 				result.message));
 
 		statusBar()->showMessage(
-			tr("精度报告导出失败"),
+			tr("样本精度报告导出失败"),
 			5000);
 
 		// 失败时不能更新 report_path。
@@ -1455,11 +1463,11 @@ HandleExportAccuracyReport() {
 			absolute_path);
 
 	AppendLog(
-		tr("[精度评价] 报告导出成功：%1")
+		tr("[样本精度评估] 报告导出成功：%1")
 		.arg(display_path));
 
 	statusBar()->showMessage(
-		tr("精度报告导出成功"),
+		tr("样本精度报告导出成功"),
 		5000);
 }
 void RemoteSamplingValidator::
@@ -1569,7 +1577,7 @@ HandleExportResultPackage() {
 
 	AppendLog(
 		tr("[成果包] 导出成功；目录=%1；抽样点=%2；解译结果=%3；"
-			"精度报告=%4；工程=%5；总样本=%6；已解译=%7；Pending=%8")
+			"精度报告=%4；工程=%5；总样本=%6；已解译=%7；待确认=%8")
 		.arg(output_directory)
 		.arg(sampling_path)
 		.arg(interpretation_path)
@@ -1595,14 +1603,13 @@ RequestAccuracyReportFromStudentB(
 
 	if (samples.isEmpty()) {
 		return sampling::OperationResult::Fail(
-			tr("当前没有可用于精度评价的样本。"));
+			tr("当前没有可用于精度评估的已确认样本。"));
 	}
 
 	for (const sampling::Sample& sample : samples) {
 		if (!IsSampleEligibleForAccuracy(sample)) {
 			return sampling::OperationResult::Fail(
-				tr("A 内部过滤错误：传给 B 的样本中"
-					"仍包含不符合精度规则的记录。"));
+				tr("样本筛选失败，仍有记录不符合精度评估规则。"));
 		}
 	}
 

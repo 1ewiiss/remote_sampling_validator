@@ -5,7 +5,6 @@
 #include "src/core/map_display_types.h"
 
 #include <memory>
-#include <thread>
 
 #include <QtCore/QJsonObject>
 #include <QtCore/QString>
@@ -111,6 +110,7 @@ struct ValidationTaskState {
 };
 
 namespace remote_sampling_validator_internal {
+	QString Seed47ProgressText(const QJsonObject& event);
 	QString ValidateSeed47Project(const QJsonValue& value);
 }
 
@@ -363,6 +363,7 @@ private:
 	 */
 	void CreateCentralArea();
 	int CreateSeed47Page(MapCanvas* map);
+	bool Seed47Busy(bool review_only = false) const;
 	void CaptureSeed47State();
 	QStringList RestoreSeed47State();
 	QWidget* seed47_page_ = nullptr;
@@ -553,7 +554,7 @@ private:
 		const sampling::SamplingParameters& parameters,
 		QVector<sampling::Sample>* samples) const;
 
-	// 精度评价页。
+	// 样本精度评估页。
 	/**
 	 * @brief Creates and connects the accuracy evaluation page user-interface elements.
 	 */
@@ -623,6 +624,8 @@ private:
 	 * @brief Handles the start batch tasks UI action and updates the affected task state.
 	 */
 	void HandleStartBatchTasks();
+	bool ConfirmBatchOutputs(QVector<sampling::BatchJobRequest>* requests);
+	void SubmitBatchRequests(const QVector<sampling::BatchJobRequest>& requests, int concurrency);
 	/**
 	 * @brief Handles the cancel batch tasks UI action and updates the affected task state.
 	 */
@@ -984,7 +987,7 @@ private:
 	bool is_loading_review_form_ = false;
 	bool review_form_dirty_ = false;
 
-	// 精度评价页。
+	// 样本精度评估页。
 	QLabel* accuracy_empty_state_label_ = nullptr;
 	QLabel* accuracy_summary_label_ = nullptr;
 	QTableWidget* confusion_matrix_table_widget_ = nullptr;
@@ -1006,6 +1009,7 @@ private:
 	QLineEdit* batch_study_area_line_edit_ = nullptr;
 	QLineEdit* batch_output_directory_line_edit_ = nullptr;
 	QSpinBox* batch_concurrency_spin_box_ = nullptr;
+	QComboBox* batch_raster_content_combo_box_ = nullptr;
 	QComboBox* batch_resampling_combo_box_ = nullptr;
 	QPushButton* browse_batch_study_area_button_ = nullptr;
 	QPushButton* browse_batch_output_directory_button_ = nullptr;
@@ -1021,6 +1025,12 @@ private:
 
 	int next_batch_task_id_ = 1;
 	bool is_batch_running_ = false;
+	bool batch_cancel_requested_ = false;
+	bool close_after_batch_ = false;
+	QHash<int, sampling::BatchJobRequest> batch_snapshots_;
+	int batch_completed_ = 0;
+	int batch_failed_ = 0;
+	int batch_cancelled_ = 0;
 	std::unique_ptr<sampling::BatchJobRunner> batch_job_runner_;
 
 	// 停靠窗口。
@@ -1055,10 +1065,5 @@ private:
 	std::unique_ptr<sampling::RasterReader> raster_reader_;
 	std::unique_ptr<sampling::VectorReader> vector_reader_;
 
-	std::thread stratum_refresh_thread_;
-	quint64 stratum_refresh_generation_ = 0;
-	std::thread cluster_refresh_thread_;
-	quint64 cluster_refresh_generation_ = 0;
-	std::thread sample_generation_thread_;
-	quint64 sample_generation_generation_ = 0;
+	quint64 sampling_generation_ = 0;
 };

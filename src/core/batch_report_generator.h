@@ -22,6 +22,7 @@ struct BatchReportTask {
     int total_samples = 0;
     int confirmed_samples = 0;
     QString error_message;
+    QString exclusion_summary;
 };
 
 using BatchReportProgressCallback =
@@ -45,7 +46,8 @@ public:
         const QString& output_directory,
         QVector<BatchReportTask>* tasks,
         const BatchCancellationToken& cancellation,
-        const BatchReportProgressCallback& progress_callback);
+        const BatchReportProgressCallback& progress_callback,
+        const QStringList& approved_outputs = {});
 };
 
 }  // namespace sampling

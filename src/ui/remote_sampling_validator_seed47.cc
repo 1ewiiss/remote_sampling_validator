@@ -18,6 +18,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHash>
@@ -119,9 +120,9 @@ InputIssues CheckInputs(const QJsonObject& inputs, const QJsonObject& fingerprin
         QString message;
         if (actual.isEmpty() && (!file.optional || QFileInfo::exists(file.path)
             || !expected.toString().isEmpty())) {
-            message = QObject::tr("Seed 47 依赖文件缺失或无法读取：%1");
+            message = QObject::tr("土地覆盖精度评估所需文件缺失或无法读取：%1");
         } else if (expected.isString() && actual != expected.toString()) {
-            message = QObject::tr("Seed 47 输入内容已变化：%1");
+            message = QObject::tr("土地覆盖精度评估输入内容已变化：%1");
         }
         if (!message.isEmpty()) {
             issues.messages.append(message.arg(QDir::toNativeSeparators(file.path)));
@@ -151,7 +152,7 @@ InputIssues CheckInputs(const QJsonObject& inputs, const QJsonObject& fingerprin
         for (const QString& relative : required) {
             const QFileInfo file(directory.filePath(relative));
             if (!file.isFile() || !file.isReadable()) {
-                issues.messages.append(QObject::tr("Seed 47 模型文件缺失或无法读取：%1")
+                issues.messages.append(QObject::tr("评估模型文件缺失或无法读取：%1")
                     .arg(QDir::toNativeSeparators(file.absoluteFilePath())));
             }
         }
@@ -481,15 +482,18 @@ public:
         auto* input_form = new QFormLayout(inputs);
         input_form->setRowWrapPolicy(QFormLayout::WrapLongRows);
         input_form->setVerticalSpacing(4);
-        product_ = AddPath(input_form, tr("分类 TIFF"), "seed47_product", false);
-        spectral_ = AddPath(input_form, tr("本地 24 波段光谱"), "seed47_spectral", false);
-        spectral_->setToolTip(tr("使用与分类 TIFF 对齐的光谱栅格，按 S1–S4 季度排列波段。"));
-        model_dir_ = AddPath(input_form, tr("模型目录"), "seed47_model_dir", true);
+        product_ = AddPath(input_form, tr("土地覆盖分类图"), "seed47_product", false);
+        product_->setToolTip(tr("选择带坐标系的单波段 GeoTIFF，图例需覆盖所有有效地类编码。"));
+        spectral_ = AddPath(input_form, tr("24 波段光谱影像"), "seed47_spectral", false);
+        spectral_->setToolTip(tr("选择与土地覆盖分类图对齐的本地 GeoTIFF，按 S1–S4 季度排列波段。"));
+        model_dir_ = AddPath(input_form, tr("评估模型目录"), "seed47_model_dir", true);
+        model_dir_->setToolTip(tr("选择包含 manifest.json 和 Seed 47 模型权重的目录。"));
         model_dir_->setText(qEnvironmentVariable("SEED47_MODEL_DIR"));
         year_ = AddField(input_form, tr("产品年份"), "seed47_year");
         year_->setPlaceholderText(tr("四位年份"));
-        gee_project_ = AddField(input_form, tr("GEE 项目 ID"), "seed47_gee_project");
-        gee_project_->setPlaceholderText(tr("本地运行可留空"));
+        gee_project_ = AddField(input_form, tr("Google Earth Engine 项目 ID"), "seed47_gee_project");
+        gee_project_->setPlaceholderText(tr("本地评估可留空"));
+        gee_project_->setToolTip(tr("本地评估使用所选光谱影像，可留空。联网获取光谱需通过 Python worker 的 sample_gee 操作提交项目 ID。"));
         legend_ = new QPlainTextEdit(inputs);
         legend_->setObjectName("seed47_legend");
         legend_->setPlaceholderText(tr("每行填写 编码=类别名称"));
@@ -503,17 +507,21 @@ public:
         parameter_form->setVerticalSpacing(4);
         seed_ = AddField(parameter_form, tr("抽样种子"), "seed47_seed");
         seed_->setPlaceholderText(tr("非负整数"));
-        budget_ = AddField(parameter_form, tr("样点预算"), "seed47_budget");
+        seed_->setToolTip(tr("输入、模型和其他参数相同时，使用相同的抽样种子可复现抽样结果。"));
+        budget_ = AddField(parameter_form, tr("目标样点数"), "seed47_budget");
         budget_->setPlaceholderText(tr("1–%1").arg(kMaxSeed47Budget));
-        budget_->setToolTip(tr("预算须覆盖全部非空抽样层。实际下限由图中的有效地类和风险分层决定。"));
-        low_ = AddField(parameter_form, tr("低风险阈值"), "seed47_low");
-        review_ = AddField(parameter_form, tr("高风险阈值"), "seed47_review");
+        budget_->setToolTip(tr("目标样点数须覆盖全部非空抽样层。实际下限由图中的有效地类和风险分层决定。"));
+        low_ = AddField(parameter_form, tr("低风险上限"), "seed47_low");
+        review_ = AddField(parameter_form, tr("中风险上限"), "seed47_review");
+        low_->setToolTip(tr("误分类风险小于或等于此值的样点归为低风险。"));
+        review_->setToolTip(tr("风险高于低风险上限且不超过此值的样点归为中风险，超过此值才归为高风险。"));
         low_->setPlaceholderText(tr("0–1"));
-        review_->setPlaceholderText(tr("大于低风险阈值"));
+        review_->setPlaceholderText(tr("大于低风险上限"));
         mode_ = new QComboBox(parameters);
         mode_->setObjectName("seed47_review_mode");
         mode_->addItem(tr("全量核验"), "full");
-        mode_->addItem(tr("随机核验"), "random");
+        mode_->addItem(tr("分层随机核验"), "random");
+        mode_->setToolTip(tr("全量核验需填写所有样点。分层随机核验时，高风险样点全部必填，低、中风险样点按原抽样层分组抽查。"));
         parameter_form->addRow(tr("核验方式"), mode_);
         auto* random_fields = new QWidget(parameters);
         auto* random_form = new QFormLayout(random_fields);
@@ -533,32 +541,33 @@ public:
         scroll->setWidget(body);
         layout->addWidget(scroll, 1);
 
-        auto* controls = new QHBoxLayout();
-        start_ = new QPushButton(tr("运行本地评估"), this);
+        auto* controls = new QGridLayout();
+        start_ = new QPushButton(tr("生成评估样点"), this);
         start_->setObjectName("seed47_start");
+        start_->setToolTip(tr("使用本地分类图和光谱影像生成样点，完成后在地图上查看。"));
         start_->setEnabled(false);
         UiTheme::SetControlRole(start_, UiTheme::ControlRole::kPrimary);
-        cancel_ = new QPushButton(tr("取消"), this);
+        cancel_ = new QPushButton(tr("取消抽样"), this);
+        cancel_->setToolTip(tr("停止本次抽样，保留上次成功生成的样点。"));
         cancel_->setObjectName("seed47_cancel");
         cancel_->setEnabled(false);
-        export_ = new QPushButton(tr("导出解译包…"), this);
+        export_ = new QPushButton(tr("导出样点解译包…"), this);
         export_->setObjectName("seed47_export_review");
         export_->setEnabled(false);
-        export_->setToolTip(tr("使用已发布样点和当前核验设置，导出 KML 与解译工作簿。"));
-        import_ = new QPushButton(tr("导入解译 Excel…"), this);
+        export_->setToolTip(tr("按当前核验设置将样点导出为 ZIP，内含 KML 文件和解译工作簿。"));
+        import_ = new QPushButton(tr("导入解译结果…"), this);
         import_->setObjectName("seed47_import_review");
         import_->setEnabled(false);
-        import_->setToolTip(tr("校验已填写的解译工作簿，并将通过的回填写入当前工程。"));
-        controls->addWidget(start_);
-        controls->addWidget(cancel_);
-        controls->addWidget(export_);
-        controls->addWidget(import_);
-        controls->addStretch();
+        import_->setToolTip(tr("选择已填写的 .xlsx 工作簿，校验通过后将参考类别导入当前工程。"));
+        controls->addWidget(start_, 0, 0);
+        controls->addWidget(cancel_, 0, 1);
+        controls->addWidget(export_, 1, 0);
+        controls->addWidget(import_, 1, 1);
         layout->addLayout(controls);
 
         progress_ = new QProgressBar(this);
         progress_->setObjectName("seed47_progress");
-        progress_->setAccessibleName(tr("Seed 47 运行进度"));
+        progress_->setAccessibleName(tr("土地覆盖精度评估进度"));
         progress_->setRange(0, 100);
         progress_->setValue(0);
         progress_->setTextVisible(false);
@@ -573,6 +582,7 @@ public:
 
         status_ = new QLabel(this);
         status_->setObjectName("seed47_status");
+        status_->setMargin(4);
         status_->setWordWrap(true);
         status_->setTextFormat(Qt::PlainText);
         layout->addWidget(status_);
@@ -589,11 +599,11 @@ public:
         UiTheme::SetTextRole(review_summary_, UiTheme::TextRole::kSecondary);
         layout->addWidget(review_summary_);
 
-        report_ = new QPushButton(tr("查看精度报告…"), this);
+        report_ = new QPushButton(tr("生成精度报告…"), this);
         report_->setObjectName("seed47_view_accuracy");
         report_->setEnabled(false);
-        report_->setToolTip(tr("使用已发布抽样、固定核验计划和通过校验的回填计算精度。"));
-        report_status_ = new QLabel(this);
+        report_->setToolTip(tr("根据样点和解译结果计算面积加权精度，完成后打开报告预览，可导出 HTML 或 Excel。"));
+        report_status_ = new QLabel(tr("等待导入解译结果"), this);
         report_status_->setObjectName("seed47_report_status");
         UiTheme::SetTextRole(report_status_, UiTheme::TextRole::kSecondary);
         auto* report_row = new QHBoxLayout();
@@ -623,7 +633,7 @@ public:
         connect(start_, &QPushButton::clicked, this, [this] { Start(); });
         connect(cancel_, &QPushButton::clicked, this, [this] {
             cancel_->setEnabled(false);
-            SetStatus(tr("正在取消本地评估…"));
+            SetStatus(tr("正在取消抽样…"));
             process_->Cancel();
         });
         initial_form_ = ReadForm();
@@ -635,6 +645,10 @@ public:
     }
 
     ~Seed47Page() override { StopReviewJob(); }
+
+    bool IsReviewBusy() const { return active_review_ != nullptr || finishing_review_; }
+    bool IsBusy() const { return owns_run_ || IsReviewBusy(); }
+    std::function<void()> busy_changed;
 
     QJsonObject Capture(bool fingerprint) {
         const QJsonObject form = ReadForm();
@@ -665,14 +679,9 @@ public:
 
     QStringList Restore(const QJsonObject& state) {
         const QScopedValueRollback<bool> restoring(restoring_, true);
-        StopReviewJob();
-        if (owns_run_) {
-            owns_run_ = false;
-            process_->Cancel();
-        }
+        Q_ASSERT(!IsBusy());
         state_ = state;
-        RefreshButtons();
-        RefreshReviewSummary();
+        published_files_changed_ = false;
         job_id_ = state.value("job_id").toString();
         if (state.isEmpty()) {
             job_id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -688,6 +697,8 @@ public:
         progress_->setValue(0);
         reference_warnings_.clear();
         SetStatus({});
+        RefreshReviewSummary();
+        RefreshButtons();
         if (state.isEmpty()) {
             return {};
         }
@@ -711,19 +722,21 @@ public:
             const InputIssues published_issues = CheckInputs(request,
                 run.value("input_fingerprints").toObject(), &checked, true);
             reference_warnings_.append(published_issues.messages);
+            published_files_changed_ = !published_issues.messages.isEmpty();
             const QString product = published_issues.classification_available
                 ? request.value("product_tiff").toString() : QString();
             QVector<sampling::Sample> samples;
             ResultSamples(result, &samples);
             const bool has_preview = DisplayResult(result, samples, product);
             if (!has_preview && published_issues.classification_available) {
-                reference_warnings_.append(tr("Seed 47 分类图预览不可用：%1")
+                reference_warnings_.append(tr("土地覆盖分类图预览不可用：%1")
                     .arg(QDir::toNativeSeparators(product)));
             }
             progress_->setValue(100);
         }
+        RefreshButtons();
         reference_warnings_.removeDuplicates();
-        QString status = result.isEmpty() ? QString() : tr("已恢复上次成功评估的样点。");
+        QString status = result.isEmpty() ? QString() : tr("已恢复上次成功生成的评估样点。");
         const QString last_status = runs.isEmpty() ? QString() : runs.last().toObject().value("status").toString();
         if (last_status == "failed") {
             status = tr("最近一次运行失败。") + status;
@@ -738,7 +751,7 @@ public:
 
     void Bind(sampling::Seed47Process* process) {
         if (process == nullptr) {
-            SetStatus(tr("Seed 47 进程接口不可用。"), UiTheme::FeedbackState::kError);
+            SetStatus(tr("无法连接评估程序。"), UiTheme::FeedbackState::kError);
             return;
         }
         process_ = process;
@@ -755,16 +768,7 @@ public:
                 ReplaceLastRun(run);
             }
             progress_->setValue(event.value("percent").toInt());
-            const QString stage = event.value("stage").toString();
-            if (event.value("status").toString() == "succeeded") {
-                SetStatus(tr("正在校验抽样结果…"));
-            } else if (stage == "prepare") {
-                SetStatus(tr("正在准备本地评估…"));
-            } else if (stage == "sample_local") {
-                SetStatus(tr("正在计算 B 风险并进行 PPO 抽样…"));
-            } else if (stage == "write_result") {
-                SetStatus(tr("正在写入抽样结果…"));
-            }
+            SetStatus(remote_sampling_validator_internal::Seed47ProgressText(event));
         });
         connect(process_, &sampling::Seed47Process::Finished, this, &Seed47Page::HandleFinished);
     }
@@ -801,6 +805,7 @@ private:
     void NotifyChanged() {
         if (!restoring_) {
             changed_();
+            RefreshButtons();
         }
     }
 
@@ -836,14 +841,15 @@ private:
 
         using Outcome = sampling::Seed47Process::Outcome;
         if (outcome == Outcome::Cancelled) {
-            const QString cancelled = tr("本地评估已取消。");
+            const QString cancelled = tr("抽样已取消。");
             FinishRun("cancelled", cancelled);
             SetStatus(cancelled);
             return;
         }
         if (outcome == Outcome::Failed) {
             FinishRun("failed", message);
-            SetStatus(message, UiTheme::FeedbackState::kError);
+            // The full process diagnostic is already recorded in the run log.
+            SetStatus(message.section('\n', 0, 0), UiTheme::FeedbackState::kError);
             return;
         }
 
@@ -862,6 +868,7 @@ private:
             return;
         }
 
+        published_files_changed_ = false;
         state_.insert("published_result", result);
         ResetReviewAndReport();
         FinishRun("succeeded", message, result.value("run_id"));
@@ -869,9 +876,9 @@ private:
         reference_warnings_.clear();
         progress_->setValue(100);
         if (DisplayResult(result, samples, request.value("product_tiff").toString())) {
-            SetStatus(tr("本地评估已完成。"), UiTheme::FeedbackState::kSuccess);
+            SetStatus(tr("评估样点已生成。"), UiTheme::FeedbackState::kSuccess);
         } else {
-            SetStatus(tr("本地评估已完成。分类图预览不可用，地图已显示样点。"),
+            SetStatus(tr("评估样点已生成。分类图预览不可用，地图已显示样点。"),
                 UiTheme::FeedbackState::kWarning);
         }
     }
@@ -884,6 +891,7 @@ private:
     }
 
     QLineEdit* AddPath(QFormLayout* form, const QString& label, const char* object_name, bool folder) {
+        const QString title = label.at(0).isDigit() ? tr("选择 %1").arg(label) : tr("选择%1").arg(label);
         auto* row = new QWidget();
         auto* layout = new QHBoxLayout(row);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -891,15 +899,20 @@ private:
         field->setObjectName(QString::fromLatin1(object_name));
         row->setFocusProxy(field);
         auto* browse = new QPushButton(tr("浏览…"), row);
-        browse->setAccessibleName(tr("浏览%1").arg(label));
+        field->setAccessibleName(label);
+        browse->setAccessibleName(title);
+        browse->setToolTip(title);
+        connect(field, &QLineEdit::textChanged, browse, [browse, title](const QString& path) {
+            browse->setToolTip(path.isEmpty() ? title : title + "\n" + QDir::toNativeSeparators(path));
+        });
         layout->addWidget(field, 1);
         layout->addWidget(browse);
         form->addRow(label, row);
 
-        connect(browse, &QPushButton::clicked, this, [this, field, label, folder] {
+        connect(browse, &QPushButton::clicked, this, [this, field, title, folder] {
             const QString path = folder
-                ? QFileDialog::getExistingDirectory(this, label, field->text())
-                : QFileDialog::getOpenFileName(this, label, field->text(), tr("GeoTIFF (*.tif *.tiff)"));
+                ? QFileDialog::getExistingDirectory(this, title, field->text())
+                : QFileDialog::getOpenFileName(this, title, field->text(), tr("GeoTIFF (*.tif *.tiff)"));
             if (!path.isEmpty()) {
                 field->setText(QDir::toNativeSeparators(path));
             }
@@ -907,16 +920,82 @@ private:
         return field;
     }
 
+    // Normalize numeric fields, paths and legends with the same parser used
+    // at submission. Review settings and the offline GEE field do not draw points.
+    bool MatchesSamplingForm(const QJsonObject& saved) {
+        QScopedValueRollback<bool> comparing(comparing_, true);
+        QJsonObject current;
+        if (!ReadRequest(&current, false)) return false;
+        for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir"}) {
+            if (QFileInfo(current.value(key).toString()) != QFileInfo(saved.value(key).toString())) return false;
+        }
+        for (const auto* key : {"year", "seed", "budget", "legend", "legend_codes"}) {
+            if (current.value(key) != saved.value(key)) return false;
+        }
+        return true;
+    }
+
+    bool MatchesPlan(const QJsonObject& plan) {
+        QScopedValueRollback<bool> comparing(comparing_, true);
+        QJsonObject parameters;
+        return ReadReviewParameters(&parameters) && parameters == plan.value("parameters").toObject();
+    }
+
     void RefreshButtons() {
         const bool running = process_ != nullptr && process_->IsRunning();
-        const bool available = !running && !active_review_;
+        const bool available = !running && !IsBusy();
         start_->setEnabled(process_ != nullptr && available);
         cancel_->setEnabled(running && owns_run_);
-        export_->setEnabled(available && state_.contains("published_result"));
-        const QJsonObject review = state_.value("review").toObject();
-        import_->setEnabled(available && review.contains("plan"));
-        report_->setEnabled(available && state_.contains("published_result") && review.contains("plan")
-            && review.value("status") == QJsonValue("interpreted") && review.contains("interpretation"));
+        const auto request = PublishedRun(state_).value("request").toObject();
+        const auto review = state_.value("review").toObject();
+        const auto plan = review.value("plan").toObject();
+        const bool matches = !request.isEmpty() && MatchesSamplingForm(request);
+        const bool same_plan = !plan.isEmpty() && MatchesPlan(plan);
+        export_->setEnabled(available && matches);
+        import_->setEnabled(available && matches && same_plan);
+        report_->setEnabled(import_->isEnabled() && review.value("status") == QJsonValue("interpreted")
+            && review.contains("interpretation"));
+        if (!request.isEmpty()) {
+            const auto result = state_.value("published_result").toObject();
+            QString text = tr("%1 年 · %2 个样点 · %3 个原抽样层")
+                .arg(request.value("year").toInt()).arg(result.value("points").toArray().size())
+                .arg(result.value("layers").toArray().size());
+            if (!matches || published_files_changed_) {
+                text += tr("\n输入已变化，地图和报告仍对应上次评估。");
+            } else if (!plan.isEmpty() && !same_plan) {
+                text += tr("\n核验设置已修改，解译和报告仍对应上次导出的名单。");
+            }
+            summary_->setText(text);
+            summary_->setToolTip(tr("分类图：%1\n光谱：%2\n模型：%3")
+                .arg(request.value("product_tiff").toString(), request.value("spectral_tiff").toString(),
+                     request.value("model_dir").toString()));
+            UiTheme::SetFeedbackState(summary_, !matches || published_files_changed_ || (!plan.isEmpty() && !same_plan)
+                ? UiTheme::FeedbackState::kWarning : UiTheme::FeedbackState::kNone);
+        }
+        if (busy_changed && was_busy_ != IsBusy()) {
+            was_busy_ = IsBusy();
+            busy_changed();
+        }
+    }
+
+    bool ConfirmReplacement(bool sampling) {
+        const auto review = state_.value("review").toObject();
+        QStringList replaced;
+        if (sampling && state_.contains("published_result")) replaced << tr("评估样点");
+        if (review.contains("plan")) replaced << tr("核验名单");
+        if (review.contains("interpretation")) replaced << tr("解译结果");
+        if (state_.value("report").toObject().value("status") == QJsonValue("generated")) replaced << tr("精度报告状态");
+        if (replaced.isEmpty()) return true;
+        QMessageBox box(QMessageBox::Warning, tr("确认替换评估成果"),
+            tr("成功后将替换工程中的%1。取消或失败会保留原成果。\n%2")
+                .arg(replaced.join(tr("、")), sampling
+                    ? tr("已保存的 Excel、ZIP 和 HTML 文件不受影响。")
+                    : tr("仅会写入随后选择的 ZIP 文件，已有 Excel 和 HTML 文件不受影响。")),
+            QMessageBox::Yes | QMessageBox::Cancel, this);
+        box.button(QMessageBox::Yes)->setText(tr("继续"));
+        box.button(QMessageBox::Cancel)->setText(tr("取消"));
+        box.setDefaultButton(QMessageBox::Cancel);
+        return box.exec() == QMessageBox::Yes;
     }
 
     void SetStatus(const QString& message, UiTheme::FeedbackState state = UiTheme::FeedbackState::kNone) {
@@ -935,6 +1014,7 @@ private:
     }
 
     bool Invalid(QWidget* field, const QString& message) {
+        if (comparing_) return false;
         progress_->setValue(0);
         SetStatus(message, UiTheme::FeedbackState::kError);
         field->setFocus();
@@ -971,18 +1051,18 @@ private:
         return true;
     }
 
-    bool ReadRequest(QJsonObject* request) {
+    bool ReadRequest(QJsonObject* request, bool include_review = true) {
         const QString product = ReadableTiff(product_);
         if (product.isEmpty()) {
-            return Invalid(product_, tr("请选择可读取的分类 TIFF。"));
+            return Invalid(product_, tr("请选择可读取的土地覆盖分类图（GeoTIFF）。"));
         }
         const QString spectral = ReadableTiff(spectral_);
         if (spectral.isEmpty()) {
-            return Invalid(spectral_, tr("请选择可读取的本地 24 波段光谱 TIFF。"));
+            return Invalid(spectral_, tr("请选择可读取的 24 波段光谱影像（GeoTIFF）。"));
         }
         const QFileInfo model_dir(model_dir_->text().trimmed());
         if (!model_dir.isDir() || !QFileInfo(QDir(model_dir.absoluteFilePath()).filePath("manifest.json")).isFile()) {
-            return Invalid(model_dir_, tr("请选择含 manifest.json 的 Seed 47 模型目录。"));
+            return Invalid(model_dir_, tr("请选择含 manifest.json 的评估模型目录。"));
         }
         const QString year_text = year_->text().trimmed();
         bool year_ok = false;
@@ -1007,10 +1087,10 @@ private:
         bool budget_ok = false;
         const int budget = budget_->text().trimmed().toInt(&budget_ok);
         if (!budget_ok || budget < 1 || budget > kMaxSeed47Budget) {
-            return Invalid(budget_, tr("样点预算须为 1 至 %1 之间的整数。").arg(kMaxSeed47Budget));
+            return Invalid(budget_, tr("目标样点数须为 1 至 %1 之间的整数。").arg(kMaxSeed47Budget));
         }
 
-        if (!ReadReviewParameters(request)) {
+        if (include_review && !ReadReviewParameters(request)) {
             return false;
         }
         request->insert("protocol_version", 1);
@@ -1032,10 +1112,10 @@ private:
         double t_low = 0.0;
         double t_review = 0.0;
         if (!ParseRatio(low_, &t_low)) {
-            return Invalid(low_, tr("低风险阈值须在 0 到 1 之间。"));
+            return Invalid(low_, tr("低风险上限须在 0 到 1 之间。"));
         }
         if (!ParseRatio(review_, &t_review) || t_low >= t_review) {
-            return Invalid(review_, tr("高风险阈值须大于低风险阈值，且不大于 1。"));
+            return Invalid(review_, tr("中风险上限须大于低风险上限，且不大于 1。"));
         }
         const QString review_mode = mode_->currentData().toString();
         *parameters = QJsonObject{{"t_low", t_low}, {"t_review", t_review}, {"review_mode", review_mode}};
@@ -1069,7 +1149,7 @@ private:
         const bool interpreted = review.value("status").toString() == "interpreted";
         const bool generated = interpreted && report.value("status").toString() == "generated"
             && report.value("inputs_id").toString() == ReportInputsId();
-        report_status_->setText(generated ? tr("报告已生成") : interpreted ? tr("可生成报告") : tr("等待有效回填"));
+        report_status_->setText(generated ? tr("报告已生成") : interpreted ? tr("可生成报告") : tr("等待导入解译结果"));
         if (plan.isEmpty()) {
             review_summary_->hide();
             return;
@@ -1081,13 +1161,13 @@ private:
             counts[cell.value("review_group").toString()] += cell.value("m").toInt();
             required += cell.value("k").toInt();
         }
-        QString summary = tr("解译包：低风险 %1 点，中风险 %2 点，高风险 %3 点，必填 %4 点")
+        QString summary = tr("样点解译包：低风险 %1 点，中风险 %2 点，高风险 %3 点，必填 %4 点")
             .arg(counts.value("low")).arg(counts.value("medium")).arg(counts.value("high")).arg(required);
         const QJsonObject interpretation = review.value("interpretation").toObject();
         if (!interpretation.isEmpty()) {
             summary += tr("\n已回填 %1/%2 点（%3）").arg(interpretation.value("labelled").toInt())
                 .arg(plan.value("points").toArray().size())
-                .arg(interpretation.value("mode").toString() == "full" ? tr("全量") : tr("固定核验名单"));
+                .arg(interpretation.value("mode").toString() == "full" ? tr("全量核验") : tr("分层随机核验名单"));
         }
         review_summary_->setText(summary);
         review_summary_->show();
@@ -1110,10 +1190,13 @@ private:
             return;
         }
         const QJsonObject review = state_.value("review").toObject();
-        QFileDialog dialog(this, tr("保存 Seed 47 解译包"));
+        const auto plan = review.value("plan").toObject();
+        if (!plan.isEmpty() && plan.value("parameters").toObject() != parameters
+            && !ConfirmReplacement(false)) return;
+        QFileDialog dialog(this, tr("保存样点解译包"));
         dialog.setAcceptMode(QFileDialog::AcceptSave);
         dialog.setFileMode(QFileDialog::AnyFile);
-        dialog.setNameFilter(tr("解译 ZIP (*.zip)"));
+        dialog.setNameFilter(tr("样点解译包 (*.zip)"));
         dialog.setDefaultSuffix("zip");
         dialog.selectFile(review.value("last_export_path").toString("sample_package.zip"));
         if (dialog.exec() != QDialog::Accepted) {
@@ -1121,7 +1204,7 @@ private:
         }
         const QString target = dialog.selectedFiles().constFirst();
         if (!target.endsWith(".zip", Qt::CaseInsensitive)) {
-            SetStatus(tr("解译包文件名须以 .zip 结尾。"), UiTheme::FeedbackState::kError);
+            SetStatus(tr("样点解译包文件名须以 .zip 结尾。"), UiTheme::FeedbackState::kError);
             return;
         }
         StartReviewJob(ReviewOperation::Export, target, parameters);
@@ -1132,7 +1215,7 @@ private:
             return;
         }
         const QJsonObject review = state_.value("review").toObject();
-        const QString path = QFileDialog::getOpenFileName(this, tr("打开回填后的解译工作簿"),
+        const QString path = QFileDialog::getOpenFileName(this, tr("导入解译结果（选择已填写的工作簿）"),
             review.value("last_import_path").toString(review.value("last_export_path").toString()),
             tr("Excel 工作簿 (*.xlsx)"));
         if (!path.isEmpty()) {
@@ -1141,15 +1224,27 @@ private:
     }
 
     void StartReviewJob(ReviewOperation operation, const QString& path, const QJsonObject& parameters) {
+        RefreshButtons();
+        if (!export_->isEnabled() || (operation != ReviewOperation::Export && !import_->isEnabled())) return;
+        const auto run = PublishedRun(state_);
+        QHash<QString, QString> checked;
+        const auto issues = CheckInputs(run.value("request").toObject(),
+            run.value("input_fingerprints").toObject(), &checked, true);
+        published_files_changed_ = !issues.messages.isEmpty();
+        RefreshButtons();
+        if (published_files_changed_) {
+            SetStatus(issues.messages.first() + tr("。请恢复原文件或重新抽样。"), UiTheme::FeedbackState::kWarning);
+            return;
+        }
         const QString worker = RuntimePath("SEED47_WORKER", "python/seed47/worker.py");
         if (!QFileInfo(worker).isFile()) {
-            SetStatus(tr("找不到 Seed 47 worker：%1").arg(QDir::toNativeSeparators(worker)),
+            SetStatus(tr("找不到评估程序：%1").arg(QDir::toNativeSeparators(worker)),
                 UiTheme::FeedbackState::kError);
             return;
         }
         auto job = std::make_unique<ReviewJob>();
         if (!job->directory.isValid()) {
-            SetStatus(tr("无法创建 Seed 47 临时目录：%1").arg(job->directory.errorString()),
+            SetStatus(tr("无法创建评估临时目录：%1").arg(job->directory.errorString()),
                 UiTheme::FeedbackState::kError);
             return;
         }
@@ -1184,14 +1279,14 @@ private:
         const QByteArray bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
         if (!request_file.open(QIODevice::WriteOnly) || request_file.write(bytes) != bytes.size()
             || !request_file.commit()) {
-            SetStatus(tr("无法保存 Seed 47 请求：%1").arg(request_file.errorString()), UiTheme::FeedbackState::kError);
+            SetStatus(tr("无法保存评估请求：%1").arg(request_file.errorString()), UiTheme::FeedbackState::kError);
             return;
         }
 
         active_review_ = std::move(job);
         RefreshButtons();
-        SetStatus(reporting ? tr("正在计算 Seed 47 面积加权精度…")
-            : importing ? tr("正在校验 Seed 47 解译工作簿…") : tr("正在生成 Seed 47 解译包…"));
+        SetStatus(reporting ? tr("正在计算面积加权精度…")
+            : importing ? tr("正在校验解译工作簿…") : tr("正在生成样点解译包…"));
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert("PYTHONIOENCODING", "utf-8");
         review_process_.setProcessEnvironment(environment);
@@ -1205,23 +1300,32 @@ private:
         auto stopped = std::move(active_review_);
         if (review_process_.state() != QProcess::NotRunning) {
             review_process_.kill();
-            review_process_.waitForFinished();
+            review_process_.waitForFinished(3000);
         }
     }
 
     void FinishReviewJob(bool completed, const QString& diagnostic) {
-        auto job = std::move(active_review_);
-        if (!job) {
-            return;
-        }
+        if (!active_review_) return;
+        // Keep task switching locked through validation, publication and the
+        // modal preview, including nested event loops in the file pickers.
+        finishing_review_ = true;
+        PublishReviewJob(std::move(active_review_), completed, diagnostic);
+        finishing_review_ = false;
         RefreshButtons();
+    }
+
+    void PublishReviewJob(std::unique_ptr<ReviewJob> job, bool completed, const QString& diagnostic) {
         const bool importing = job->operation == ReviewOperation::Import;
         const bool reporting = job->operation == ReviewOperation::Accuracy;
         if (!completed) {
-            const QString message = diagnostic.isEmpty() ? tr("Seed 47 进程异常退出。") : diagnostic;
-            SetStatus((reporting ? tr("精度报告生成失败：%1")
-                : importing ? tr("Excel 回填失败：%1") : tr("解译包导出失败：%1")).arg(message),
+            const QString message = reporting ? tr("土地覆盖精度报告生成失败，请检查解译结果。")
+                : importing ? tr("导入解译结果失败，请检查工作簿是否可读取。")
+                            : tr("样点解译包导出失败，请检查核验设置和保存位置。");
+            SetStatus(diagnostic.isEmpty() ? message : message + tr("将鼠标停在此处查看详情。"),
                 UiTheme::FeedbackState::kError);
+            if (!diagnostic.isEmpty()) {
+                status_->setToolTip("<qt>" + diagnostic.toHtmlEscaped().replace('\n', "<br>") + "</qt>");
+            }
             return;
         }
 
@@ -1234,7 +1338,7 @@ private:
         const QJsonObject published = state_.value("published_result").toObject();
         if (response.value("protocol_version").toInt() != 1 || response.value("run_id").toString() != job->run_id
             || response.value("job_id") != published.value("job_id")) {
-            SetStatus(tr("Seed 47 处理结果与当前任务不一致。"), UiTheme::FeedbackState::kError);
+            SetStatus(tr("评估结果与当前任务不一致。"), UiTheme::FeedbackState::kError);
             return;
         }
         if (reporting) {
@@ -1254,7 +1358,7 @@ private:
         if (response.value("package").toString() != "sample_package.zip"
             || plan.value("parameters").toObject() != job.parameters || !ValidReviewPlan(plan, published)
             || (previous.value("parameters").toObject() == job.parameters && previous != plan)) {
-            SetStatus(tr("Seed 47 解译包与当前任务或核验名单不一致。"), UiTheme::FeedbackState::kError);
+            SetStatus(tr("样点解译包与当前任务或核验名单不一致。"), UiTheme::FeedbackState::kError);
             return;
         }
         QString error;
@@ -1272,7 +1376,7 @@ private:
         RefreshReviewSummary();
         RefreshButtons();
         NotifyChanged();
-        SetStatus(tr("解译包已导出：%1").arg(QDir::toNativeSeparators(job.path)), UiTheme::FeedbackState::kSuccess);
+        SetStatus(tr("样点解译包已导出：%1").arg(QDir::toNativeSeparators(job.path)), UiTheme::FeedbackState::kSuccess);
     }
 
     void ShowImportIssues(const QJsonArray& issues) {
@@ -1286,10 +1390,11 @@ private:
             details.append(point.isEmpty() ? tr("「%1」第 %2 行：%3").arg(sheet).arg(row).arg(message)
                 : tr("「%1」第 %2 行，点 %3：%4").arg(sheet).arg(row).arg(point, message));
         }
-        const QString heading = tr("Excel 回填有 %1 处错误，修正后可重新导入。").arg(details.size());
+        const QString heading = tr("解译结果有 %1 处错误，修正后可重新导入。").arg(details.size());
         SetStatus(heading + "\n" + details.join('\n'), UiTheme::FeedbackState::kError);
-        QMessageBox dialog(QMessageBox::Warning, tr("Excel 回填未通过"), heading + "\n\n" + details.first(),
+        QMessageBox dialog(QMessageBox::Warning, tr("解译结果未通过校验"), heading + "\n\n" + details.first(),
             QMessageBox::Ok, this);
+        dialog.button(QMessageBox::Ok)->setText(tr("确定"));
         dialog.setTextFormat(Qt::PlainText);
         dialog.setDetailedText(details.join('\n'));
         dialog.exec();
@@ -1306,10 +1411,12 @@ private:
         const QJsonObject interpretation = response.value("interpretation").toObject();
         const QJsonArray codes = PublishedRun(state_).value("request").toObject().value("legend_codes").toArray();
         if (!validation.isArray() || !ValidInterpretation(interpretation, review.value("plan").toObject(), codes)) {
-            SetStatus(tr("Excel 回填结果与已发布样点或核验计划不一致。"), UiTheme::FeedbackState::kError);
+            SetStatus(tr("解译结果与已发布样点或核验计划不一致。"), UiTheme::FeedbackState::kError);
             return;
         }
-        if (review.value("interpretation").toObject() != interpretation) {
+        // The workbook path is printed in both report formats, outside the numerical hash.
+        if (review.value("interpretation").toObject() != interpretation
+            || review.value("last_import_path").toString() != job.path) {
             state_.insert("report", QJsonObject{{"status", "not_started"}});
         }
         review.insert("status", "interpreted");
@@ -1320,7 +1427,7 @@ private:
         RefreshReviewSummary();
         RefreshButtons();
         NotifyChanged();
-        SetStatus(tr("Excel 回填校验通过。请保存工程以保留本次回填。"), UiTheme::FeedbackState::kSuccess);
+        SetStatus(tr("解译结果校验通过。请保存任务以保留本次解译结果。"), UiTheme::FeedbackState::kSuccess);
     }
 
 
@@ -1331,23 +1438,19 @@ private:
         if (job.report_inputs_id != ReportInputsId() || response.value("sample_run_id") != published.value("run_id")
             || response.value("accuracy").toObject().isEmpty() || !html.open(QIODevice::ReadOnly)
             || !html.peek(15).startsWith("<!DOCTYPE html>") || !QFileInfo(excel).isFile()) {
-            SetStatus(tr("精度报告不完整，或与当前抽样、核验计划和回填不一致。"), UiTheme::FeedbackState::kError);
+            SetStatus(tr("土地覆盖精度报告不完整，或与当前样点、核验计划和解译结果不一致。"), UiTheme::FeedbackState::kError);
             return;
         }
-        const QJsonObject previous_report = state_.value("report").toObject();
-        if (previous_report.value("inputs_id").toString() != job.report_inputs_id
-            || previous_report.value("status").toString() != "generated") {
-            state_.insert("report", QJsonObject{{"status", "generated"}, {"inputs_id", job.report_inputs_id},
-                {"generated_at", NowUtc()}});
-            RefreshReviewSummary();
-            NotifyChanged();
-        }
-        SetStatus(tr("已生成 Seed 47 精度报告。"), UiTheme::FeedbackState::kSuccess);
+        state_.insert("report", QJsonObject{{"status", "generated"}, {"inputs_id", job.report_inputs_id},
+            {"generated_at", NowUtc()}});
+        RefreshReviewSummary();
+        NotifyChanged();
+        SetStatus(tr("已生成土地覆盖精度报告。"), UiTheme::FeedbackState::kSuccess);
 
         QDialog dialog(this);
         dialog.setObjectName("seed47_accuracy_dialog");
-        dialog.setWindowTitle(tr("Seed 47 土地覆盖精度报告"));
-        dialog.resize(900, 670);
+        dialog.setWindowTitle(tr("土地覆盖精度报告"));
+        dialog.resize(QSize(900, 670).boundedTo(window()->size()));
         auto* layout = new QVBoxLayout(&dialog);
         auto* preview = new QTextBrowser(&dialog);
         preview->setObjectName("seed47_accuracy_preview");
@@ -1355,6 +1458,7 @@ private:
         html.close();
         layout->addWidget(preview);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+        buttons->button(QDialogButtonBox::Close)->setText(tr("关闭"));
         auto* save_html = buttons->addButton(tr("导出 HTML…"), QDialogButtonBox::ActionRole);
         save_html->setObjectName("seed47_save_accuracy_html");
         auto* save_excel = buttons->addButton(tr("导出 Excel…"), QDialogButtonBox::ActionRole);
@@ -1372,7 +1476,7 @@ private:
 
     void SaveAccuracyFile(QWidget* parent, const QString& source, const QString& suffix,
         const QString& filter, const QByteArray& signature) {
-        QFileDialog dialog(parent, tr("保存 Seed 47 精度报告"));
+        QFileDialog dialog(parent, tr("保存土地覆盖精度报告"));
         dialog.setAcceptMode(QFileDialog::AcceptSave);
         dialog.setFileMode(QFileDialog::AnyFile);
         dialog.setNameFilter(filter);
@@ -1388,7 +1492,7 @@ private:
         } else if (SaveGeneratedFile(source, target, signature, &error)) {
             return;
         }
-        QMessageBox::warning(parent, tr("导出精度报告失败"), error);
+        QMessageBox::warning(parent, tr("导出土地覆盖精度报告失败"), error);
     }
 
     void Start() {
@@ -1397,10 +1501,11 @@ private:
             return;
         }
         if (process_->IsRunning()) {
-            SetStatus(tr("已有 Seed 47 运行正在进行。"), UiTheme::FeedbackState::kWarning);
+            SetStatus(tr("已有评估请求正在运行。"), UiTheme::FeedbackState::kWarning);
             RefreshButtons();
             return;
         }
+        if (IsBusy() || !ConfirmReplacement(true)) return;
         const QString product_path = request.value("product_tiff").toString();
         const QString app_data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         const sampling::Seed47RunRequest options{
@@ -1421,7 +1526,7 @@ private:
         owns_run_ = true;
         NotifyChanged();
         progress_->setValue(0);
-        SetStatus(tr("正在启动本地评估…"));
+        SetStatus(tr("正在启动抽样…"));
         const QString error = process_->Start(options);
         if (!error.isEmpty()) {
             owns_run_ = false;
@@ -1444,8 +1549,7 @@ private:
         map_->SetActiveLayer(MapLayerType::kSamplePoints);
         map_->FitToVisibleLayers();
 
-        summary_->setText(tr("地图显示 %1 个样点 · %2 个原抽样层")
-            .arg(samples.size()).arg(result.value("layers").toArray().size()));
+        RefreshButtons();
         summary_->show();
         return has_preview;
     }
@@ -1457,6 +1561,10 @@ private:
     QJsonObject state_;
     QStringList reference_warnings_;
     bool restoring_ = false;
+    bool comparing_ = false;
+    bool published_files_changed_ = false;
+    bool was_busy_ = false;
+    bool finishing_review_ = false;
     sampling::Seed47Process* process_ = nullptr;
     bool owns_run_ = false;
     QLineEdit* product_ = nullptr;
@@ -1490,16 +1598,31 @@ private:
 
 namespace remote_sampling_validator_internal {
 
+QString Seed47ProgressText(const QJsonObject& event) {
+    const auto status = event.value("status").toString();
+    if (status == "succeeded") return QObject::tr("正在校验评估结果…");
+    if (status == "failed") return QObject::tr("评估失败，正在读取错误信息…");
+
+    const auto stage = event.value("stage").toString();
+    if (stage == "prepare") return QObject::tr("正在准备评估…");
+    if (stage == "check_models") return QObject::tr("正在检查评估模型…");
+    if (stage == "sample_local") return QObject::tr("正在计算误分类风险并生成评估样点…");
+    if (stage == "b_risk") return QObject::tr("正在计算误分类风险…");
+    if (stage == "ppo_sampling") return QObject::tr("正在生成评估样点…");
+    if (stage == "write_result") return QObject::tr("正在保存评估结果…");
+    return QObject::tr("正在处理评估请求…");
+}
+
 QString ValidateSeed47Project(const QJsonValue& value) {
     const QJsonObject state = value.toObject();
     if (state.value("version").toInt() != kSeed47ProjectVersion) {
-        return QObject::tr("Seed 47 工程数据版本无效或不受支持。");
+        return QObject::tr("土地覆盖精度评估工程数据版本无效或不受支持。");
     }
     const QJsonObject form = state.value("form").toObject();
     for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir", "year", "gee_project",
             "seed", "budget", "t_low", "t_review", "low_ratio", "medium_ratio", "legend", "review_mode"}) {
         if (!form.value(key).isString()) {
-            return QObject::tr("Seed 47 工程表单字段无效：%1").arg(QString::fromLatin1(key));
+            return QObject::tr("土地覆盖精度评估工程表单字段无效：%1").arg(QString::fromLatin1(key));
         }
     }
     const QString job_id = state.value("job_id").toString();
@@ -1508,13 +1631,13 @@ QString ValidateSeed47Project(const QJsonValue& value) {
         || !state.value("runs").isArray() || !state.value("form_fingerprints").isObject()
         || state.value("review").toObject().value("status").toString().isEmpty()
         || state.value("report").toObject().value("status").toString().isEmpty()) {
-        return QObject::tr("Seed 47 工程的任务标识、表单、运行记录或核验与报告状态无效。");
+        return QObject::tr("土地覆盖精度评估工程的任务标识、表单、运行记录或核验与报告状态无效。");
     }
 
     for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir"}) {
         const QString path = form.value(key).toString();
         if (!path.isEmpty() && !QDir::isAbsolutePath(path)) {
-            return QObject::tr("Seed 47 工程表单的输入路径无效：%1").arg(path);
+            return QObject::tr("土地覆盖精度评估工程表单的输入路径无效：%1").arg(path);
         }
     }
     const QJsonObject draft_fingerprints = state.value("form_fingerprints").toObject();
@@ -1522,7 +1645,7 @@ QString ValidateSeed47Project(const QJsonValue& value) {
         const QJsonValue fingerprint = draft_fingerprints.value(file.path);
         if (!fingerprint.isUndefined() && (!fingerprint.isString()
             || (!fingerprint.toString().isEmpty() && !IsSha256(fingerprint)))) {
-            return QObject::tr("Seed 47 工程表单的输入指纹无效：%1").arg(file.path);
+            return QObject::tr("土地覆盖精度评估工程表单的输入指纹无效：%1").arg(file.path);
         }
     }
 
@@ -1561,12 +1684,12 @@ QString ValidateSeed47Project(const QJsonValue& value) {
             || (review_mode != "full" && review_mode != "random")
             || (review_mode == "random" && (!IsRatio(ratios.value("low")) || !IsRatio(ratios.value("medium"))))
             || !run.value("input_fingerprints").isObject()) {
-            return QObject::tr("Seed 47 工程第 %1 条运行记录无效。").arg(index + 1);
+            return QObject::tr("土地覆盖精度评估工程第 %1 条运行记录无效。").arg(index + 1);
         }
         const QJsonObject fingerprints = run.value("input_fingerprints").toObject();
         for (const auto* key : {"product_tiff", "spectral_tiff", "model_dir"}) {
             if (!QDir::isAbsolutePath(request.value(key).toString())) {
-                return QObject::tr("Seed 47 工程第 %1 条运行记录的输入路径无效。").arg(index + 1);
+                return QObject::tr("土地覆盖精度评估工程第 %1 条运行记录的输入路径无效。").arg(index + 1);
             }
         }
         for (const InputFile& file : InputFiles(request)) {
@@ -1574,7 +1697,7 @@ QString ValidateSeed47Project(const QJsonValue& value) {
             const bool can_be_empty = status != "succeeded" || file.optional;
             if (!IsSha256(fingerprint) && !(can_be_empty && fingerprint.isString()
                 && fingerprint.toString().isEmpty())) {
-                return QObject::tr("Seed 47 工程第 %1 条运行记录的输入指纹无效。").arg(index + 1);
+                return QObject::tr("土地覆盖精度评估工程第 %1 条运行记录的输入指纹无效。").arg(index + 1);
             }
         }
         attempt_ids.insert(attempt_id);
@@ -1597,16 +1720,16 @@ QString ValidateSeed47Project(const QJsonValue& value) {
     const QJsonObject result = published.toObject();
     if (last_success.isEmpty() || result.value("run_id").toString() != last_success
         || !ValidPublishedResult(result, PublishedRun(state))) {
-        return QObject::tr("Seed 47 工程已发布成果的模型、网格、样点、原抽样层或运行标识无效。");
+        return QObject::tr("土地覆盖精度评估工程已发布成果的模型、网格、样点、原抽样层或运行标识无效。");
     }
     const QJsonObject plan = review.value("plan").toObject();
     if (has_review && !ValidReviewPlan(plan, result)) {
-        return QObject::tr("Seed 47 工程的核验名单与已发布样点不一致。");
+        return QObject::tr("土地覆盖精度评估工程的核验名单与已发布样点不一致。");
     }
     const QJsonArray codes = PublishedRun(state).value("request").toObject().value("legend_codes").toArray();
     if (has_interpretation && (review_status != "interpreted"
         || !ValidInterpretation(review.value("interpretation").toObject(), plan, codes))) {
-        return QObject::tr("Seed 47 工程的 Excel 回填与已保存的核验计划或图例不一致。");
+        return QObject::tr("土地覆盖精度评估工程的解译结果与已保存的核验计划或图例不一致。");
     }
     return {};
 }
@@ -1619,9 +1742,15 @@ int RemoteSamplingValidator::CreateSeed47Page(MapCanvas* map) {
         MarkDirty();
     });
     seed47_page_ = page;
+    page->busy_changed = [this] { UpdateBatchButtons(); };
     // The window creates the shared QProcess controller after its central area.
     QTimer::singleShot(0, page, [this, page] { page->Bind(findChild<sampling::Seed47Process*>()); });
-    return task_tab_widget_->addTab(page, tr("Seed 47 评估"));
+    return task_tab_widget_->addTab(page, tr("土地覆盖精度评估"));
+}
+
+bool RemoteSamplingValidator::Seed47Busy(bool review_only) const {
+    const auto* page = static_cast<const Seed47Page*>(seed47_page_);
+    return page && (review_only ? page->IsReviewBusy() : page->IsBusy());
 }
 
 void RemoteSamplingValidator::CaptureSeed47State() {

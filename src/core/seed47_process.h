@@ -57,6 +57,7 @@ private:
     QByteArray stderr_tail_;
     QString failure_;
     QString terminal_status_;
+    QString failure_hint_;
     int last_percent_ = -1;
     bool active_ = false;
     bool cancel_requested_ = false;

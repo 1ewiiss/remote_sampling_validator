@@ -8,6 +8,28 @@
 #include <QMap>
 
 namespace sampling {
+
+bool AccuracyExclusions::Include(const Sample& sample) {
+    if (sample.review_status == ReviewStatus::kPending) {
+        ++pending_count;
+    } else if (sample.ground_truth_label < 0) {
+        ++invalid_ground_truth_count;
+    } else if (sample.quality_level == QualityLevel::kE) {
+        ++quality_e_count;
+    } else if (sample.classified_label < 0) {
+        ++invalid_classified_label_count;
+    } else {
+        return true;
+    }
+    return false;
+}
+
+QString AccuracyExclusions::Summary() const {
+    return QStringLiteral("排除待确认样本 %1，参考类别无效 %2，质量 E %3，分类值无效 %4")
+        .arg(pending_count).arg(invalid_ground_truth_count)
+        .arg(quality_e_count).arg(invalid_classified_label_count);
+}
+
 namespace {
 
 bool IsEligibleSample(const Sample& sample) {

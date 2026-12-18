@@ -40,9 +40,10 @@ void Report(const BatchJobRequest& request, int percent, const QString& stage,
 }  // namespace
 
 BatchJobResult CsvBatchProcessor::Run(
-    const BatchJobRequest& request,
+    const BatchJobRequest& raw_request,
     const BatchCancellationToken& cancellation,
     const std::function<void(const BatchProgress&)>& progress) {
+    const auto request = EffectiveBatchRequest(raw_request);
     QElapsedTimer timer;
     timer.start();
     BatchJobResult result;
@@ -199,6 +200,8 @@ BatchJobResult CsvBatchProcessor::Run(
     if (cancellation.IsCancelled()) {
         return Finish(result, BatchJobStatus::kCancelled, QString(), timer);
     }
+    const auto paths = DatasetInspector::ValidateBatchPaths({request});
+    if (!paths.ok) return Finish(result, BatchJobStatus::kFailed, paths.message, timer);
     io_result = writer.Commit();
     if (!io_result.ok) {
         return Finish(result, BatchJobStatus::kFailed,

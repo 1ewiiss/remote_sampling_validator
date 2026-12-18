@@ -304,10 +304,29 @@ int TranslateProgress(double complete, const char*, void* user_data) {
 
 }  // namespace
 
+OperationResult VectorBatchProcessor::ResolveOutput(BatchJobRequest* request) {
+    const QString driver = DriverForPath(request->output_path);
+    if (driver != "ESRI Shapefile" && driver != "GeoJSON") return OperationResult::Ok();
+    EnsureGdalInitialized();
+    DatasetPtr source(static_cast<GDALDataset*>(GDALOpenEx(
+        request->input_path.toUtf8().constData(), GDAL_OF_READONLY | GDAL_OF_VECTOR,
+        nullptr, nullptr, nullptr)));
+    if (!source) return OperationResult::Fail(GdalError("Cannot open source vector dataset"));
+    SourceSchema schema;
+    const auto result = InspectSourceSchema(source.get(), &schema);
+    if (!result.ok) return result;
+    if ((driver == "ESRI Shapefile" && !schema.shapefile_compatible)
+        || (driver == "GeoJSON" && schema.layer_count > 1)) {
+        request->output_path = GeoPackageFallbackPath(request->output_path);
+    }
+    return OperationResult::Ok();
+}
+
 BatchJobResult VectorBatchProcessor::Run(
-    const BatchJobRequest& request,
+    const BatchJobRequest& raw_request,
     const BatchCancellationToken& cancellation,
     const std::function<void(const BatchProgress&)>& progress) {
+    const auto request = EffectiveBatchRequest(raw_request);
     QElapsedTimer timer;
     timer.start();
     BatchJobResult result;
@@ -417,12 +436,6 @@ BatchJobResult VectorBatchProcessor::Run(
     QByteArray driver_utf8 = driver.toUtf8();
     arguments.AddString("-f");
     arguments.AddString(driver_utf8.constData());
-    QByteArray source_crs_utf8;
-    if (!request.source_crs.trimmed().isEmpty()) {
-        source_crs_utf8 = request.source_crs.toUtf8();
-        arguments.AddString("-s_srs");
-        arguments.AddString(source_crs_utf8.constData());
-    }
     QByteArray target_crs_utf8;
     if (!request.target_crs.trimmed().isEmpty()) {
         target_crs_utf8 = request.target_crs.toUtf8();
@@ -571,6 +584,8 @@ BatchJobResult VectorBatchProcessor::Run(
     if (cancellation.IsCancelled()) {
         return Finish(result, BatchJobStatus::kCancelled, QString(), timer);
     }
+    const auto paths = DatasetInspector::ValidateBatchPaths({validated_request});
+    if (!paths.ok) return Finish(result, BatchJobStatus::kFailed, paths.message, timer);
     const OperationResult commit_result = atomic_output.Commit();
     if (!commit_result.ok) {
         return Finish(

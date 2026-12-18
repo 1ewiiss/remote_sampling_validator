@@ -12,6 +12,18 @@
 
 namespace sampling {
 
+// Report entry points classify each excluded record exactly once before
+// passing eligible records to the strict accumulator.
+struct AccuracyExclusions {
+    int pending_count = 0;
+    int invalid_ground_truth_count = 0;
+    int quality_e_count = 0;
+    int invalid_classified_label_count = 0;
+
+    bool Include(const Sample& sample);
+    QString Summary() const;
+};
+
 /**
  * @brief Incrementally accumulates accuracy counts without retaining samples.
  *

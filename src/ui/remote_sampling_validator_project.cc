@@ -72,16 +72,14 @@ MaybeContinueWithUnsavedChanges() {
         return true;
     }
 
-    const QMessageBox::StandardButton choice =
-        QMessageBox::warning(
-            this,
-            tr("任务尚未保存"),
-            tr("当前任务包含尚未保存的修改。\n"
-                "是否先保存这些修改？"),
-            QMessageBox::Save |
-            QMessageBox::Discard |
-            QMessageBox::Cancel,
-            QMessageBox::Save);
+    QMessageBox prompt(QMessageBox::Warning, tr("任务尚未保存"),
+        tr("当前任务包含尚未保存的修改。\n是否先保存这些修改？"),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
+    prompt.button(QMessageBox::Save)->setText(tr("保存任务"));
+    prompt.button(QMessageBox::Discard)->setText(tr("不保存"));
+    prompt.button(QMessageBox::Cancel)->setText(tr("取消"));
+    prompt.setDefaultButton(QMessageBox::Save);
+    const auto choice = prompt.exec();
 
     if (choice == QMessageBox::Save) {
         return SaveTask();
@@ -194,6 +192,7 @@ HandleSaveTask() {
 
 void RemoteSamplingValidator::
 HandleNewTask() {
+    if (is_sampling_busy_ || Seed47Busy()) return;
     if (is_batch_running_) {
         QMessageBox::information(
             this,
@@ -241,6 +240,7 @@ HandleNewTask() {
             QDialogButtonBox::Cancel,
             &task_name_dialog);
 
+    dialog_button_box->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
     QPushButton* const create_task_button =
         dialog_button_box->button(
             QDialogButtonBox::Ok);
@@ -338,7 +338,6 @@ HandleNewTask() {
         std::move(next_state);
     RestoreSeed47State();
     RestoreBatchDefaults();
-    UpdateBatchOperationControls();
     has_active_task_ = true;
     // ResetTaskUi() 执行时 task_state_ 还是旧任务，
     // 新状态提交后必须再刷新一次按钮和报告页。
@@ -360,6 +359,7 @@ HandleNewTask() {
 
 void RemoteSamplingValidator::
 HandleOpenTask() {
+    if (is_sampling_busy_ || Seed47Busy()) return;
     if (is_batch_running_) {
         QMessageBox::information(
             this,
@@ -447,8 +447,21 @@ HandleOpenTask() {
     if (!MaybeResolveUnsavedReview()) {
         return;
     }
+    const bool was_dirty = is_dirty_;
     if (!MaybeContinueWithUnsavedChanges()) {
         return;
+    }
+
+    // A successful Save As can replace the selected file, including via an
+    // alias. Re-read after any save so we never restore a pre-save snapshot.
+    if (was_dirty && !is_dirty_) {
+        ValidationTaskState saved_state;
+        if (!ReadTaskFile(absolute_path, &saved_state, &error_message) ||
+            !ValidateTaskReferences(&saved_state, &error_message)) {
+            QMessageBox::warning(this, tr("打开工程失败"), error_message);
+            return;
+        }
+        next_state = std::move(saved_state);
     }
 
     ValidationTaskState previous_state = task_state_;
@@ -897,7 +910,6 @@ RestoreTaskState(
         task_state_.sampling_design);
 
     RestoreBatchDefaults();
-    UpdateBatchOperationControls();
 
     if (!task_state_
         .classification_map_path
@@ -959,6 +971,8 @@ RestoreTaskState(
 
 void RemoteSamplingValidator::
 ResetTaskUi() {
+    ++sampling_generation_;
+    SetSamplingBusy(false);
     raster_reader_.reset();
     vector_reader_.reset();
 
@@ -992,18 +1006,6 @@ ResetTaskUi() {
         sample_metadata_tree_widget_,
         tr("未导入。可在“抽样设计”中生成样本，"
             "或使用“数据 > 导入样本点”。"));
-
-    if (fit_classification_action_ !=
-        nullptr) {
-        fit_classification_action_->
-            setEnabled(false);
-    }
-
-    if (fit_study_area_action_ !=
-        nullptr) {
-        fit_study_area_action_->
-            setEnabled(false);
-    }
 
     if (export_sample_points_action_ !=
         nullptr) {
@@ -1047,6 +1049,7 @@ ResetTaskUi() {
     }
 
     is_batch_running_ = false;
+    batch_snapshots_.clear();
     next_batch_task_id_ = 1;
     UpdateBatchButtons();
 
@@ -1155,10 +1158,6 @@ ClearStudyAreaAndDependentState(
     SetMetadataTreeEmptyState(
         study_area_metadata_tree_widget_,
         tr("研究区已清理。请重新点击工具栏“研究区”加载。"));
-
-    if (fit_study_area_action_ != nullptr) {
-        fit_study_area_action_->setEnabled(false);
-    }
 
     ClearSamplesAndReport(reason);
     InvalidateStratumPlan();

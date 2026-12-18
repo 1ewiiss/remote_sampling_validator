@@ -6,11 +6,12 @@ from math import fsum, isclose
 from pathlib import Path
 
 
+REPORT_TITLE = "土地覆盖精度报告"
 HTML_NAME = "accuracy.html"
 EXCEL_NAME = "accuracy.xlsx"
 NA = "不适用"
 GROUP_NAMES = {"low": "低风险", "medium": "中风险", "high": "高风险"}
-MODE_NAMES = {"full": "全量", "random": "固定核验名单"}
+MODE_NAMES = {"full": "全量核验", "random": "分层随机核验"}
 
 
 def _index(rows, key):
@@ -161,24 +162,25 @@ def _report_tables(result, plan, legend, published_run, workbook_path, stats):
         ("任务 ID", result["job_id"]),
         ("抽样运行 ID", result["run_id"]),
         ("产品年份", request.get("year", NA)),
-        ("分类 TIFF", request["product_tiff"]),
-        ("本地 24 波段光谱 TIFF", request.get("spectral_tiff") or NA),
-        ("GEE 项目（任务设置）", request.get("gee_project", "") or NA),
+        ("土地覆盖分类图", request["product_tiff"]),
+        ("24 波段光谱影像", request.get("spectral_tiff") or NA),
+        ("Google Earth Engine 项目 ID", request.get("gee_project", "") or NA),
         ("评估网格 CRS", grid["crs"]),
         ("仿射变换", ", ".join(map(str, grid["transform"]))),
         ("网格宽度（像元）", grid["width"]),
         ("网格高度（像元）", grid["height"]),
         ("评估范围（xmin, ymin, xmax, ymax）", ", ".join(map(str, grid["bounds"]))),
+        ("评估方法", "Seed 47 使用冻结的 B 模型估计误分类风险，采用 PPO 策略抽样，按面积加权计算精度。"),
         ("B 模型标识", models["b_model_id"]),
         ("PPO 模型种子", checkpoint["seed"]),
         ("PPO 训练回合", checkpoint["training_episodes"]),
         ("PPO 权重 SHA-256", checkpoint["sha256"]),
-        ("抽样预算", result["budget"]),
+        ("目标样点数", result["budget"]),
         ("抽样种子", result["seed"]),
-        ("低风险阈值", settings["t_low"]),
-        ("高风险阈值", settings["t_review"]),
-        ("核验计划模式", MODE_NAMES[settings["review_mode"]]),
-        ("审计种子", plan["audit_seed"]),
+        ("低风险上限", settings["t_low"]),
+        ("中风险上限", settings["t_review"]),
+        ("核验方式", MODE_NAMES[settings["review_mode"]]),
+        ("核验种子", plan["audit_seed"]),
         ("低风险核验比例", ratios.get("low", NA)),
         ("中风险核验比例", ratios.get("medium", NA)),
         ("参考标签来源", "工程中通过校验的人工解译 Excel 回填"),
@@ -221,11 +223,12 @@ def _report_tables(result, plan, legend, published_run, workbook_path, stats):
 def _html_report(tables):
     sections = [
         '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">',
-        '<title>Seed 47 土地覆盖精度报告</title>',
+        f'<title>{REPORT_TITLE}</title>',
         '<style>body{font-family:sans-serif;margin:24px;color:#172e3e}',
         'table{border-collapse:collapse;margin:0 0 24px}',
         'th,td{border:1px solid #adbcc6;padding:5px 10px;text-align:left;overflow-wrap:anywhere}',
-        'th{background:#eaf2f7}</style></head><body><h1>Seed 47 土地覆盖精度报告</h1>',
+        'th{background:#eaf2f7}</style></head><body>',
+        f'<h1>{REPORT_TITLE}</h1>',
     ]
     for name, rows in tables.items():
         sections.append(f'<h2>{escape(name)}</h2><table border="1" cellspacing="0" cellpadding="5">')
@@ -256,13 +259,14 @@ def write_reports(directory: Path, result, plan, legend, published_run, workbook
     sheets = []
     for name, rows in tables.items():
         widths = {
-            "精度概览": (39, 24),
+            "精度概览": (39, 42),
             "任务与统计说明": (39, 105),
             "各类精度": (14, 32, 24, 24),
             "输入指纹": (105, 70),
         }.get(name, (24,) * len(rows[0]))
         values = [[NA if value is None else value for value in row] for row in rows]
         if name == "精度概览":
+            values.insert(0, [REPORT_TITLE, None])
             values.append(["Excel 中的精度指标和面积比例", "以 0–1 数值保存，1 表示 100%。"])
         sheets.append((name, values, widths, False))
     (directory / EXCEL_NAME).write_bytes(_workbook(sheets))

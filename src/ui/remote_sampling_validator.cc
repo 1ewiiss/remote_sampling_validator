@@ -133,31 +133,38 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 	auto* seed47 = new sampling::Seed47Process(this);
 	auto* tools_menu = menuBar()->findChild<QMenu*>("tools_menu");
 	tools_menu->addSeparator();
-	auto* run_seed47 = tools_menu->addAction(tr("运行 Seed 47 离线请求…"));
+	tools_menu->setToolTipsVisible(true);
+	auto* run_seed47 = tools_menu->addAction(tr("运行评估请求（JSON）…"));
 	run_seed47->setObjectName("action_run_seed47");
-	auto* cancel_seed47 = tools_menu->addAction(tr("取消 Seed 47 运行"));
+	run_seed47->setToolTip(tr("高级工具：选择 JSON 文件进行本地抽样或模型检查。联网获取光谱需单独调用 Python worker 的 sample_gee 操作。"));
+	run_seed47->setStatusTip(run_seed47->toolTip());
+	auto* cancel_seed47 = tools_menu->addAction(tr("取消评估请求"));
 	cancel_seed47->setObjectName("action_cancel_seed47");
+	cancel_seed47->setToolTip(tr("高级工具：停止从「工具」菜单启动的评估请求。"));
+	cancel_seed47->setStatusTip(cancel_seed47->toolTip());
 	cancel_seed47->setEnabled(false);
-	auto* open_seed47_result = tools_menu->addAction(tr("打开最近一次 Seed 47 结果"));
+	auto* open_seed47_result = tools_menu->addAction(tr("打开最近一次评估结果（JSON）"));
 	open_seed47_result->setObjectName("action_open_seed47_result");
+	open_seed47_result->setToolTip(tr("高级工具：用默认应用打开最近一次成功评估的 JSON 结果文件。"));
+	open_seed47_result->setStatusTip(open_seed47_result->toolTip());
 	open_seed47_result->setEnabled(false);
 
 	connect(run_seed47, &QAction::triggered, this, [this, seed47, run_seed47, cancel_seed47] {
 		const QString request_path = QFileDialog::getOpenFileName(
-			this, tr("选择 Seed 47 请求"), QString(), tr("JSON 请求 (*.json)"));
+			this, tr("选择评估请求（JSON）"), QString(), tr("JSON 请求 (*.json)"));
 		if (request_path.isEmpty()) {
 			return;
 		}
 		QFile request_file(request_path);
 		if (!request_file.open(QIODevice::ReadOnly)) {
-			const QString message = tr("无法读取 Seed 47 请求：%1").arg(request_file.errorString());
+			const QString message = tr("无法读取评估请求：%1").arg(request_file.errorString());
 			AppendLog(message);
 			statusBar()->showMessage(message);
 			return;
 		}
 		const QJsonDocument document = QJsonDocument::fromJson(request_file.readAll());
 		if (!document.isObject()) {
-			const QString message = tr("Seed 47 请求必须是 JSON 对象。");
+			const QString message = tr("评估请求必须是 JSON 对象。");
 			AppendLog(message);
 			statusBar()->showMessage(message);
 			return;
@@ -180,25 +187,25 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 		if (seed47->IsRunning()) {
 			run_seed47->setEnabled(false);
 			cancel_seed47->setEnabled(true);
-			statusBar()->showMessage(tr("正在启动 Seed 47…"));
+			statusBar()->showMessage(tr("正在启动评估请求…"));
 		}
 	});
 	connect(cancel_seed47, &QAction::triggered, this, [this, seed47, cancel_seed47] {
 		cancel_seed47->setEnabled(false);
-		statusBar()->showMessage(tr("正在取消 Seed 47…"));
+		statusBar()->showMessage(tr("正在取消评估请求…"));
 		seed47->Cancel();
 	});
 	connect(open_seed47_result, &QAction::triggered, this, [this, seed47] {
 		const QString path = seed47->LastResultPath();
 		if (!path.isEmpty() && !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
-			const QString message = tr("无法打开 Seed 47 结果：%1").arg(path);
+			const QString message = tr("无法打开评估结果：%1").arg(path);
 			AppendLog(message);
 			statusBar()->showMessage(message);
 		}
 	});
 	connect(seed47, &sampling::Seed47Process::Progress, this, [this](const QJsonObject& event) {
-		statusBar()->showMessage(tr("Seed 47 进度 %1% · %2")
-			.arg(event.value("percent").toInt()).arg(event.value("stage").toString()));
+		statusBar()->showMessage(tr("%1% · %2")
+			.arg(event.value("percent").toInt()).arg(remote_sampling_validator_internal::Seed47ProgressText(event)));
 	});
 	connect(seed47, &sampling::Seed47Process::Finished, this,
 		[this, seed47, run_seed47, cancel_seed47, open_seed47_result](
@@ -230,16 +237,6 @@ RemoteSamplingValidator::~RemoteSamplingValidator() {
 		batch_job_runner_->WaitForDone(-1);
 	}
 
-	if (stratum_refresh_thread_.joinable()) {
-		stratum_refresh_thread_.join();
-	}
-	if (cluster_refresh_thread_.joinable()) {
-		cluster_refresh_thread_.join();
-	}
-	if (sample_generation_thread_.joinable()) {
-		sample_generation_thread_.join();
-	}
-
 	delete ui_;
 }
 
@@ -250,14 +247,27 @@ void RemoteSamplingValidator::closeEvent(
 	}
 
 	auto* seed47 = findChild<sampling::Seed47Process*>();
+	if (Seed47Busy(true)) {
+		event->ignore();
+		statusBar()->showMessage(tr("正在处理解译包、工作簿或报告，请等待完成后再关闭。"), 6000);
+		return;
+	}
+	if (is_sampling_busy_) {
+		event->ignore();
+		statusBar()->showMessage(tr("抽样或统计正在运行，请等待结束后再关闭窗口。"), 5000);
+		return;
+	}
 	if (property(kSeed47ClosePending).toBool()) {
 		// The queued close retries after the worker updates the project's dirty state.
 		event->ignore();
 		return;
 	}
 
-	if (batch_job_runner_ != nullptr &&
-		batch_job_runner_->IsRunning()) {
+	if (close_after_batch_) {
+		event->ignore();
+		return;
+	}
+	if (is_batch_running_) {
 		const QMessageBox::StandardButton answer =
 			QMessageBox::question(
 				this,
@@ -270,8 +280,12 @@ void RemoteSamplingValidator::closeEvent(
 				QMessageBox::No,
 				QMessageBox::No);
 
-		if (answer != QMessageBox::Yes) {
+		if (answer != QMessageBox::Yes || is_batch_running_) {
 			event->ignore();
+			if (answer == QMessageBox::Yes) {
+				close_after_batch_ = true;
+				HandleCancelBatchTasks();
+			}
 			return;
 		}
 	}
@@ -284,11 +298,6 @@ void RemoteSamplingValidator::closeEvent(
 	if (!MaybeContinueWithUnsavedChanges()) {
 		event->ignore();
 		return;
-	}
-	if (batch_job_runner_ != nullptr &&
-		batch_job_runner_->IsRunning()) {
-		batch_job_runner_->CancelAll();
-		batch_job_runner_->WaitForDone(-1);
 	}
 
 	if (seed47 != nullptr && seed47->IsRunning()) {

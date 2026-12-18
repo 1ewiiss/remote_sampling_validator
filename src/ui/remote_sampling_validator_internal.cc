@@ -624,61 +624,12 @@ namespace remote_sampling_validator_internal {
 		selection.eligible_samples.reserve(samples.size());
 
 		for (const sampling::Sample& sample : samples) {
-			// 排除原因按此顺序统计，保证每个样本只统计一次。
-			if (sample.review_status ==
-				sampling::ReviewStatus::kPending) {
-				++selection.pending_count;
-				continue;
+			if (selection.Include(sample)) {
+				selection.eligible_samples.append(sample);
 			}
-
-			if (sample.ground_truth_label < 0) {
-				++selection.invalid_ground_truth_count;
-				continue;
-			}
-
-			if (sample.quality_level ==
-				sampling::QualityLevel::kE) {
-				++selection.quality_e_count;
-				continue;
-			}
-
-			// classified_label 不是任务清单列出的过滤项，
-			// 但它是构建混淆矩阵所必需的数据完整性条件。
-			if (sample.classified_label < 0) {
-				++selection.invalid_classified_label_count;
-				continue;
-			}
-
-			selection.eligible_samples.append(sample);
 		}
 
 		return selection;
-	}
-
-	bool ValidateUniqueBatchOutputPaths(
-		const QVector<sampling::BatchJobRequest>& requests,
-		QString* error_message) {
-		QSet<QString> normalized_outputs;
-		for (const sampling::BatchJobRequest& request : requests) {
-			if (request.output_path.trimmed().isEmpty()) {
-				continue;
-			}
-			QString normalized = QDir::cleanPath(
-				QFileInfo(request.output_path).absoluteFilePath());
-#ifdef Q_OS_WIN
-			normalized = normalized.toCaseFolded();
-#endif
-			if (normalized_outputs.contains(normalized)) {
-				if (error_message != nullptr) {
-					*error_message = QStringLiteral(
-						"多个批处理任务使用了相同的输出路径：%1")
-						.arg(QDir::toNativeSeparators(request.output_path));
-				}
-				return false;
-			}
-			normalized_outputs.insert(normalized);
-		}
-		return true;
 	}
 
 	sampling::SamplingMethod ResolveSampleSetSamplingMethod(
@@ -2716,7 +2667,7 @@ namespace remote_sampling_validator_internal {
 						next_state.study_area_path ||
 						next_state.accuracy_report.sampling_method !=
 						ResolveSampleSetSamplingMethod(
-							next_state.samples) ||
+							selection.eligible_samples) ||
 						next_state.accuracy_report.total_samples !=
 						next_state.samples.size() ||
 						next_state.accuracy_report.confirmed_samples !=

@@ -4,7 +4,8 @@ Runs the legacy sampling regression tests from an x64 MSVC developer shell.
 #>
 param(
     [Parameter(Mandatory)][string]$QtRoot,
-    [Parameter(Mandatory)][string]$VcpkgTripletDirectory
+    [Parameter(Mandatory)][string]$VcpkgTripletDirectory,
+    [string]$OutputDirectory = "out/legacy-sampling-tests"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,10 +13,11 @@ $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).P
 $qt = (Resolve-Path -LiteralPath $QtRoot).ProviderPath
 $vcpkg = (Resolve-Path -LiteralPath $VcpkgTripletDirectory).ProviderPath
 $compiler = (Get-Command cl.exe -ErrorAction Stop).Source
-$output = Join-Path $repository 'out/legacy-sampling-tests'
+$output = Join-Path $repository $OutputDirectory
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $core = Join-Path $repository 'src/core'
-$sources = @('cluster_layer', 'cluster_sampling', 'core_types', 'crs_service', 'raster_reader', 'sampling_engine',
+$sources = @('accuracy_calculator', 'atomic_output', 'batch_job', 'batch_report_generator', 'dataset_inspector',
+    'raster_batch_processor', 'vector_batch_processor', 'report_exporter', 'sample_csv_stream', 'sample_io', 'cluster_layer', 'cluster_sampling', 'core_types', 'crs_service', 'raster_reader', 'sampling_engine',
     'simple_random_sampling', 'strata_layer', 'stratified_sampling', 'systematic_sampling', 'vector_reader') |
     ForEach-Object { Join-Path $core "$_.cc" }
 $originalPath = $env:PATH

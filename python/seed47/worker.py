@@ -74,14 +74,14 @@ def read_request(path):
             raise ValueError("legend_codes must be a non-empty array of integer product codes")
         budget = request.get("budget")
         if type(budget) is not int or budget <= 0:
-            raise ValueError("budget must be a positive integer")
+            raise ValueError("目标样点数（budget）须为正整数。")
         seed = request.get("seed")
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError("seed must be an integer in [0, 2**64 - 1]")
     if operation == SAMPLE_GEE:
         project, year = request.get("gee_project"), request.get("year")
         if not isinstance(project, str) or not project.strip() or "\0" in project:
-            raise ValueError("gee_project must be a non-empty project ID without NUL")
+            raise ValueError("Google Earth Engine 项目 ID（gee_project）不能为空或包含空字符。")
         if type(year) is not int or not 1 <= year <= 9998:
             raise ValueError("year must be an integer in [1, 9998]")
         request["gee_project"] = project.strip()
@@ -266,10 +266,10 @@ def sample(request, progress):
     try:
         grid = read_evaluation_grid(request["product_tiff"], request["legend_codes"])
         if budget > grid.product.size:
-            raise OperationError("invalid_budget", "budget must not exceed the valid pixel count")
+            raise OperationError("invalid_budget", "目标样点数不能超过有效像元数。")
         class_count = unique(grid.product).size
         if budget < class_count:
-            raise OperationError("invalid_budget", f"样点预算至少为 {class_count}，以覆盖图中所有有效地类。")
+            raise OperationError("invalid_budget", f"目标样点数至少为 {class_count}，以覆盖图中所有有效地类。")
         if from_gee:
             config = gee.GeeConfig.from_request(request.get("gee_config", {}))
             sampling._validate_spatial_grid(grid)
@@ -285,7 +285,7 @@ def sample(request, progress):
     with open_frozen_models(Path(request["model_dir"])) as (inference, metadata):
         max_budget = min(grid.product.size, max(inference["TRAINING_BUDGETS"]))
         if budget > max_budget:
-            raise OperationError("invalid_budget", f"budget must not exceed {max_budget}")
+            raise OperationError("invalid_budget", f"目标样点数不能超过 {max_budget}。")
 
         if from_gee:
             try:

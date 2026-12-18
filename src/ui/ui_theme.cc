@@ -409,6 +409,10 @@ QTabWidget::pane {
 	border-top: none;
 }
 
+QTabBar QToolButton {
+	padding: 0;
+}
+
 QTabBar::tab {
 	min-height: 32px;
 	padding: 0 8px;

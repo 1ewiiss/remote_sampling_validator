@@ -281,12 +281,42 @@ int WarpProgress(double complete, const char*, void* user_data) {
     return context->cancellation->IsCancelled() ? FALSE : TRUE;
 }
 
+// Represent validity as alpha during Warp, then store it as an internal
+// GeoTIFF mask. Both VRTs are lazy and keep the original band count on disk.
+DatasetPtr TranslateMask(GDALDataset* source, int bands, const char* destination,
+                         ProgressContext* progress) {
+    const bool to_tiff = destination[0] != 0;
+    CPLStringList args;
+    args.AddString("-of").AddString(to_tiff ? "GTiff" : "VRT");
+    for (int i = 1; i <= bands; ++i) {
+        args.AddString("-b").AddString(QByteArray::number(i).constData());
+    }
+    if (to_tiff) {
+        args.AddString("-mask").AddString(QByteArray::number(bands + 1).constData());
+        args.AddString("-co").AddString("TILED=YES");
+        args.AddString("-co").AddString("BIGTIFF=IF_SAFER");
+    } else {
+        args.AddString("-mask").AddString("none");
+        args.AddString("-b").AddString("mask");
+    }
+    std::unique_ptr<GDALTranslateOptions, decltype(&GDALTranslateOptionsFree)> options(
+        GDALTranslateOptionsNew(args.List(), nullptr), GDALTranslateOptionsFree);
+    if (!options) return {};
+    if (progress) GDALTranslateOptionsSetProgress(options.get(), WarpProgress, progress);
+    int usage_error = FALSE;
+    DatasetPtr output(static_cast<GDALDataset*>(
+        GDALTranslate(destination, source, options.get(), &usage_error)));
+    if (usage_error) return {};
+    return output;
+}
+
 }  // namespace
 
 BatchJobResult RasterBatchProcessor::Run(
-    const BatchJobRequest& request,
+    const BatchJobRequest& raw_request,
     const BatchCancellationToken& cancellation,
     const std::function<void(const BatchProgress&)>& progress) {
+    const auto request = EffectiveBatchRequest(raw_request);
     QElapsedTimer timer;
     timer.start();
     BatchJobResult result = BaseResult(request);
@@ -367,13 +397,10 @@ BatchJobResult RasterBatchProcessor::Run(
             timer);
     }
 
-    const QString expected_crs = !request.target_crs.trimmed().isEmpty()
-                                     ? request.target_crs
-                                     : !request.source_crs.trimmed().isEmpty()
-                                           ? request.source_crs
-                                           : QString::fromUtf8(
-                                                 source->GetProjectionRef());
-    if (expected_crs.trimmed().isEmpty()) {
+    const QString source_crs = QString::fromUtf8(source->GetProjectionRef());
+    const QString expected_crs = request.target_crs.trimmed().isEmpty()
+                                     ? source_crs : request.target_crs;
+    if (source_crs.trimmed().isEmpty()) {
         return Finish(
             result,
             BatchJobStatus::kFailed,
@@ -393,9 +420,35 @@ BatchJobResult RasterBatchProcessor::Run(
 
     // Keep GDAL's internal worker count at one: BatchJobRunner already provides
     // bounded outer concurrency and nested pools would oversubscribe memory/CPU.
+    const int bands = source->GetRasterCount();
+    const int flags = source->GetRasterBand(1)->GetMaskFlags();
+    const bool explicit_mask = (flags & (GMF_ALL_VALID | GMF_ALPHA | GMF_NODATA)) == 0;
+    if (QFileInfo::exists(request.output_path + ".msk")) {
+        return Finish(result, BatchJobStatus::kFailed,
+                      QStringLiteral("输出路径存在同名外部掩膜，请更换输出位置。"), timer);
+    }
+    for (int i = 1; i <= bands; ++i) {
+        if (bands > 1 && source->GetRasterBand(i)->GetMaskFlags() == 0) {
+            return Finish(result, BatchJobStatus::kFailed,
+                          QStringLiteral("不同波段的独立掩膜不能安全合并为共享掩膜。"), timer);
+        }
+    }
+    const QString no_data = NoDataArgument(source.get());
+    const bool write_mask = explicit_mask || (no_data.isEmpty() && !(flags & GMF_ALPHA));
+    DatasetPtr masked_source;
+    if (explicit_mask) {
+        masked_source = TranslateMask(source.get(), bands, "", nullptr);
+        if (!masked_source) {
+            return Finish(result, BatchJobStatus::kFailed, GdalError("Cannot read raster mask"), timer);
+        }
+    }
     CPLStringList arguments;
-    arguments.AddString("-of");
-    arguments.AddString("GTiff");
+    arguments.AddString("-of").AddString(write_mask ? "VRT" : "GTiff");
+    if (explicit_mask) arguments.AddString("-srcalpha");
+    if (write_mask) {
+        arguments.AddString("-dstalpha");
+        arguments.AddString("-wo").AddString("DST_ALPHA_MAX=255");
+    }
     arguments.AddString("-r");
     const QByteArray resampling_utf8 = resampling.toUtf8();
     arguments.AddString(resampling_utf8.constData());
@@ -403,17 +456,11 @@ BatchJobResult RasterBatchProcessor::Run(
     arguments.AddString("64");
     arguments.AddString("-wo");
     arguments.AddString("NUM_THREADS=1");
-    arguments.AddString("-co");
-    arguments.AddString("TILED=YES");
-    arguments.AddString("-co");
-    arguments.AddString("BIGTIFF=IF_SAFER");
-
-    QByteArray source_crs_utf8;
-    if (!request.source_crs.trimmed().isEmpty()) {
-        arguments.AddString("-s_srs");
-        source_crs_utf8 = request.source_crs.toUtf8();
-        arguments.AddString(source_crs_utf8.constData());
+    if (!write_mask) {
+        arguments.AddString("-co").AddString("TILED=YES");
+        arguments.AddString("-co").AddString("BIGTIFF=IF_SAFER");
     }
+
     QByteArray target_crs_utf8;
     if (!request.target_crs.trimmed().isEmpty()) {
         arguments.AddString("-t_srs");
@@ -431,7 +478,6 @@ BatchJobResult RasterBatchProcessor::Run(
         arguments.AddString("-crop_to_cutline");
     }
 
-    const QString no_data = NoDataArgument(source.get());
     QByteArray no_data_utf8;
     if (!no_data.isEmpty()) {
         no_data_utf8 = no_data.toUtf8();
@@ -457,12 +503,12 @@ BatchJobResult RasterBatchProcessor::Run(
     const QByteArray temporary_utf8 =
         atomic_output.temporary_path().toUtf8();
     GDALDatasetH source_handles[] = {
-        static_cast<GDALDatasetH>(source.get()),
+        static_cast<GDALDatasetH>(masked_source ? masked_source.get() : source.get()),
     };
     int usage_error = FALSE;
     CPLErrorReset();
     DatasetPtr output(static_cast<GDALDataset*>(GDALWarp(
-        temporary_utf8.constData(),
+        write_mask ? "" : temporary_utf8.constData(),
         nullptr,
         1,
         source_handles,
@@ -477,6 +523,15 @@ BatchJobResult RasterBatchProcessor::Run(
                                   ? "Raster progress callback failed"
                                   : GdalError("GDAL raster Warp failed");
         return Finish(result, BatchJobStatus::kFailed, error, timer);
+    }
+    if (write_mask) {
+        auto tiff = TranslateMask(output.get(), bands, temporary_utf8.constData(), &progress_context);
+        if (!tiff || tiff->GetRasterBand(1)->GetMaskFlags() != GMF_PER_DATASET ||
+            QFileInfo::exists(atomic_output.temporary_path() + ".msk")) {
+            return Finish(result, cancellation.IsCancelled() ? BatchJobStatus::kCancelled
+                                                             : BatchJobStatus::kFailed,
+                          QStringLiteral("无法安全写入内部掩膜，请检查输出目录和同名外部掩膜。"), timer);
+        }
     }
     output.reset();
     options.reset();
@@ -508,6 +563,8 @@ BatchJobResult RasterBatchProcessor::Run(
             result, BatchJobStatus::kCancelled, QString(), timer);
     }
 
+    const auto paths = DatasetInspector::ValidateBatchPaths({request});
+    if (!paths.ok) return Finish(result, BatchJobStatus::kFailed, paths.message, timer);
     const OperationResult commit_result = atomic_output.Commit();
     if (!commit_result.ok) {
         return Finish(

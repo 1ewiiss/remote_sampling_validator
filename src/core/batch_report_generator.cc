@@ -51,7 +51,8 @@ OperationResult BatchReportGenerator::Run(
     const QString& output_directory,
     QVector<BatchReportTask>* tasks,
     const BatchCancellationToken& cancellation,
-    const BatchReportProgressCallback& progress_callback) {
+    const BatchReportProgressCallback& progress_callback,
+    const QStringList& approved_outputs) {
     if (tasks == nullptr) {
         return OperationResult::Fail("Batch report task output is null");
     }
@@ -71,11 +72,8 @@ OperationResult BatchReportGenerator::Run(
         task.task_id = index + 1;
         task.input_path =
             QFileInfo(sample_csv_paths[index]).absoluteFilePath();
-        const QString base_name = QFileInfo(task.input_path).completeBaseName();
-        task.output_path = QDir(absolute_output_directory).filePath(
-            QString("%1_%2_accuracy_report.csv")
-                .arg(task.task_id, 3, 10, QLatin1Char('0'))
-                .arg(base_name.isEmpty() ? QString("samples") : base_name));
+        task.output_path = BatchCsvPath(
+            BatchOperation::kAccuracyReport, absolute_output_directory, task.input_path, task.task_id);
         next_tasks.push_back(std::move(task));
         Notify(next_tasks.back(), progress_callback);
     }
@@ -106,6 +104,7 @@ OperationResult BatchReportGenerator::Run(
         Notify(task, progress_callback);
 
         AccuracyAccumulator accumulator;
+        AccuracyExclusions exclusions;
         SamplingMethod sampling_method = SamplingMethod::kUnknown;
         bool has_sampling_method = false;
         SampleCsvStreamReader reader;
@@ -126,13 +125,15 @@ OperationResult BatchReportGenerator::Run(
             if (!result.ok || !has_value) {
                 break;
             }
-            if (!has_sampling_method) {
-                sampling_method = sample.sampling_method;
-                has_sampling_method = true;
-            }
-            result = accumulator.Add(sample);
-            if (!result.ok) {
-                break;
+            if (exclusions.Include(sample)) {
+                if (!has_sampling_method) {
+                    sampling_method = sample.sampling_method;
+                    has_sampling_method = true;
+                } else if (sampling_method != sample.sampling_method) {
+                    sampling_method = SamplingMethod::kUnknown;
+                }
+                result = accumulator.Add(sample);
+                if (!result.ok) break;
             }
             // Reading and aggregation stay on the worker thread; periodic
             // callbacks keep the UI responsive without retaining CSV rows.
@@ -169,11 +170,18 @@ OperationResult BatchReportGenerator::Run(
                 return OperationResult::Fail(
                     "Batch report generation cancelled");
             }
+            if (!has_sampling_method) {
+                result.message += QStringLiteral(" — ") + exclusions.Summary();
+            }
             FailTask(result, &task, progress_callback);
             ++failed_count;
             continue;
         }
+        report.total_samples = task.total_samples;
         task.confirmed_samples = report.confirmed_samples;
+        if (task.total_samples != task.confirmed_samples) {
+            task.exclusion_summary = exclusions.Summary();
+        }
         task.progress = 75;
         Notify(task, progress_callback);
 
@@ -186,6 +194,12 @@ OperationResult BatchReportGenerator::Run(
             return OperationResult::Fail("Batch report generation cancelled");
         }
 
+        if (QFileInfo::exists(task.output_path) && !approved_outputs.contains(task.output_path)) {
+            FailTask(OperationResult::Fail(QStringLiteral("未确认覆盖报告文件：") + task.output_path),
+                     &task, progress_callback);
+            ++failed_count;
+            continue;
+        }
         result = ReportExporter::ExportCsv(
             report,
             task.output_path,

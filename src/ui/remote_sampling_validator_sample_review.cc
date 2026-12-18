@@ -2122,7 +2122,7 @@ CreateSampleConfirmationPage() {
 				"B（75–89）：比较可靠，可正常使用。\n"
 				"C（60–74）：一般可靠，建议复核。\n"
 				"D（40–59）：不太可靠，不建议直接用于正式评价。\n"
-				"E（0–39）：不可用，应从精度评价中排除。"),
+				"E（0–39）：不可用，应从样本精度评估中排除。"),
 			quality_group_box);
 
 	quality_level_help_label_->setWordWrap(true);

@@ -1,3 +1,9 @@
+#include "src/core/atomic_output.h"
+#include "src/core/dataset_inspector.h"
+#include "src/core/vector_batch_processor.h"
+#include "src/core/batch_report_generator.h"
+#include "src/core/raster_batch_processor.h"
+#include "src/core/sample_csv_stream.h"
 #include "src/core/cluster_layer.h"
 #include "src/core/cluster_sampling.h"
 #include "src/core/gdal_runtime.h"
@@ -99,6 +105,156 @@ void CheckInvalidClassification(const SamplingEngine& engine) {
     Require(samples.size() == 1 && samples[0].sample_id == 99, "Failure replaced prior samples");
 }
 
+void CheckBatchClip(const QTemporaryDir& temp, const QString& roi) {
+    BatchJobRequest request;
+    request.operation = BatchOperation::kClip;
+    request.input_path = temp.filePath("masked.tif");
+    request.output_path = temp.filePath("clipped.tif");
+    request.source_crs = "EPSG:4326";
+    request.target_crs = "invalid disabled field";
+    request.resampling = RasterResampling::kBilinear;
+    request.study_area_path = roi;
+    WriteRaster(request.input_path, {1, 7, 255}, 255);
+    using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
+    Dataset source(static_cast<GDALDataset*>(GDALOpen(request.input_path.toUtf8(), GA_Update)), GDALClose);
+    Require(source && source->CreateMaskBand(GMF_PER_DATASET) == CE_None, "Cannot create test mask");
+    unsigned char mask[] = {255, 0, 255};
+    Require(source->GetRasterBand(1)->GetMaskBand()->RasterIO(
+        GF_Write, 0, 0, 3, 1, mask, 3, 1, GDT_Byte, 0, 0) == CE_None, "Cannot write test mask");
+    source.reset();
+    const auto result = RasterBatchProcessor::Run(request, {}, {});
+    Require(result.status == BatchJobStatus::kCompleted, result.error_message.toUtf8().constData());
+    Dataset clipped(static_cast<GDALDataset*>(GDALOpen(request.output_path.toUtf8(), GA_ReadOnly)), GDALClose);
+    OGRSpatialReference expected;
+    Require(expected.importFromEPSG(32647) == OGRERR_NONE && clipped && clipped->GetSpatialRef()
+                && clipped->GetSpatialRef()->IsSame(&expected) && clipped->GetRasterCount() == 1
+                && clipped->GetRasterXSize() == 3 && clipped->GetRasterYSize() == 1, "Wrong clip CRS or size");
+    auto* band = clipped->GetRasterBand(1);
+    Require(band->GetNoDataValue() == 255 && band->GetMaskBand()->RasterIO(
+        GF_Read, 0, 0, 3, 1, mask, 3, 1, GDT_Byte, 0, 0) == CE_None
+        && mask[0] && !mask[1] && !mask[2], "Clip lost source mask or NoData");
+    request.operation = BatchOperation::kReproject;
+    request.target_crs = "EPSG:3857";
+    Require(RasterBatchProcessor::Run(request, {}, {}).status == BatchJobStatus::kFailed,
+            "Classification reprojection accepted bilinear interpolation");
+}
+
+void CheckBatchReport(const QTemporaryDir& temp, bool mixed) {
+    const auto input = temp.filePath(mixed ? "mixed.csv" : "single.csv");
+    SampleCsvStreamWriter writer;
+    Check(writer.Open(input));
+    for (int i = 0; i < 6; ++i) {
+        Sample sample;
+        sample.sample_id = i + 1;
+        sample.sampling_method = i < 4 || (mixed && i == 5)
+            ? SamplingMethod::kStratified : SamplingMethod::kSimpleRandom;
+        sample.review_status = i == 0 ? ReviewStatus::kPending : ReviewStatus::kAccepted;
+        sample.ground_truth_label = i == 1 ? -1 : i % 2;
+        sample.classified_label = i == 3 ? -1 : i % 2;
+        if (i == 2) {
+            sample.quality_score = 0;
+            sample.quality_level = QualityLevel::kE;
+        }
+        Check(writer.Write(sample));
+    }
+    Check(writer.Commit());
+    QVector<BatchReportTask> tasks;
+    Check(BatchReportGenerator::Run({input}, temp.path(), &tasks));
+    Require(tasks.size() == 1 && tasks.first().total_samples == 6
+                && tasks.first().confirmed_samples == 2 && !tasks.first().exclusion_summary.isEmpty(),
+            "Incorrect streamed report filtering");
+    QFile report(tasks.first().output_path);
+    Require(report.open(QIODevice::ReadOnly), "Cannot read batch report");
+    const auto csv = report.readAll();
+    Require(csv.contains(mixed ? "sampling_method,unknown" : "sampling_method,simple_random")
+                && csv.contains("overall_accuracy,1") && csv.contains("total_samples,6"),
+            "Incorrect report metadata or accuracy");
+}
+
+void CheckBatchPaths(const QTemporaryDir& temp) {
+    BatchJobRequest report;
+    report.operation = BatchOperation::kAccuracyReport;
+    report.dataset_type = BatchDatasetType::kCsv;
+    report.input_path = temp.filePath("single.csv");
+    report.output_path = temp.path();
+    const auto csv = temp.filePath("001_single_accuracy_report.csv");
+    QStringList existing;
+    Check(DatasetInspector::ValidateBatchPaths({report}, &existing));
+    Require(existing == QStringList{csv}, "Did not find previously generated report");
+    Require(!DatasetInspector::ValidateBatchPaths({report}).ok, "Unapproved overwrite accepted");
+    report.approved_outputs = existing;
+    Check(DatasetInspector::ValidateBatchPaths({report}));
+    BatchJobRequest reader;
+    reader.input_path = csv;
+#ifdef _WIN32
+    reader.input_path = reader.input_path.toUpper();
+#endif
+    Require(!DatasetInspector::ValidateBatchPaths({report, reader}, &existing).ok,
+            "Output can overwrite a different input");
+    Require(!DatasetInspector::ValidateBatchPaths({report, report}, &existing).ok,
+            "Duplicate output accepted");
+    reader.operation = BatchOperation::kSample;
+    reader.input_path = temp.filePath("classes.tif");
+    reader.study_area_path = temp.filePath("full.geojson");
+    reader.output_path = temp.filePath("job_000001");
+    report.input_path = temp.filePath("job_000001/001_full_samples.csv");
+    Require(!DatasetInspector::ValidateBatchPaths({reader, report}, &existing).ok,
+            "Actual samples CSV missed in directory collision check");
+    report.operation = BatchOperation::kReproject;
+    report.output_path = reader.study_area_path;
+    report.input_path = temp.filePath("other.geojson");
+    Require(!DatasetInspector::ValidateBatchPaths({report, reader}, &existing).ok,
+            "ROI can be overwritten by another job");
+    reader.sampling_method = SamplingMethod::kCluster;
+    reader.sampling_parameters.cluster_layer_path = temp.filePath("clusters.gpkg");
+    report.output_path = reader.sampling_parameters.cluster_layer_path;
+    Require(!DatasetInspector::ValidateBatchPaths({reader, report}, &existing).ok,
+            "Cluster layer not protected");
+}
+
+void CheckVectorPublication(const QTemporaryDir& temp, const QString& roi) {
+    auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        Require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "Fixture write");
+    };
+    auto read = [](const QString& path) {
+        QFile file(path);
+        Require(file.open(QIODevice::ReadOnly), "Fixture lost");
+        return file.readAll();
+    };
+    const QString base = temp.filePath("same.name");
+    write(base + ".tif", "raster");
+    write(base + ".json", "project");
+    write(base + ".shp.xml", "old metadata");
+    AtomicOutput output;
+    Check(AtomicOutput::Create(base + ".shp", true, &output));
+    for (const auto& member : ShapefilePaths(output.temporary_path())) write(member, "new");
+    Check(output.Commit());
+    Require(read(base + ".tif") == "raster" && read(base + ".json") == "project"
+                && read(base + ".shp.xml") == "new", "Shapefile affected unrelated files or metadata");
+
+    BatchJobRequest request;
+    request.operation = BatchOperation::kReproject;
+    request.dataset_type = BatchDatasetType::kVector;
+    request.input_path = temp.filePath("long_field.geojson");
+    auto content = read(roi);
+    Require(content.contains("cluster_id"), "Missing test properties");
+    content.replace("cluster_id", "very_long_column");
+    write(request.input_path, content);
+    request.target_crs = "EPSG:32647";
+    request.output_path = temp.filePath("fallback.shp");
+    auto resolved = request;
+    Check(VectorBatchProcessor::ResolveOutput(&resolved));
+    Require(resolved.output_path == temp.filePath("fallback.gpkg"), "Incorrect fallback path");
+    write(resolved.output_path, "original");
+    Require(VectorBatchProcessor::Run(request, {}, {}).status == BatchJobStatus::kFailed
+                && read(resolved.output_path) == "original", "Unconfirmed fallback was overwritten");
+    resolved.approved_outputs.append(resolved.output_path);
+    const auto result = VectorBatchProcessor::Run(resolved, {}, {});
+    Require(result.status == BatchJobStatus::kCompleted && read(resolved.output_path) != "original",
+            "Confirmed GeoPackage publication failed");
+}
+
 class PixelProbe : public SamplingEngine {
 public:
     explicit PixelProbe(const RasterReader* raster) : SamplingEngine(raster, nullptr) {}
@@ -186,6 +342,13 @@ int main(int argc, char** argv) {
         Check(outside.BuildPixelMask(raster.info(), &mask));
         Require(mask.data.empty(), "A distant ROI was clipped into the raster");
         std::cout << "PASS NoData and out-of-range coordinates are skipped or bounded correctly\n";
+        CheckBatchClip(temp, full_path);
+        CheckBatchReport(temp, false);
+        CheckBatchReport(temp, true);
+        CheckBatchPaths(temp);
+        CheckVectorPublication(temp, full_path);
+        std::cout << "PASS input conflicts, existing CSV, Shapefile members and GeoPackage fallback\n";
+        std::cout << "PASS batch CRS, mask, NoData, classification and streaming accuracy\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

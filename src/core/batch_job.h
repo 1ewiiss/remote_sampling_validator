@@ -63,7 +63,16 @@ struct BatchJobRequest {
     bool repair_geometry = true;
     SamplingMethod sampling_method = SamplingMethod::kUnknown;
     SamplingParameters sampling_parameters;
+    // Per submission only. Never reuse an overwrite decision on retry.
+    QStringList approved_outputs;
 };
+
+// Drop parameters that cannot apply to this operation before validation or execution.
+BatchJobRequest EffectiveBatchRequest(BatchJobRequest request);
+
+// Shared by queue preflight and the two CSV producers.
+QString BatchCsvPath(BatchOperation operation, const QString& directory,
+                     const QString& input, int task_id);
 
 // Carries a lightweight progress snapshot suitable for queued Qt delivery.
 struct BatchProgress {

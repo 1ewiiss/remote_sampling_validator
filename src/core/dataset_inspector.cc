@@ -21,6 +21,7 @@
 #include <QStorageInfo>
 #include <QTemporaryFile>
 
+#include "atomic_output.h"
 #include "gdal_runtime.h"
 #include "raster_reader.h"
 
@@ -644,7 +645,96 @@ OperationResult InspectDataset(
     return OperationResult::Ok();
 }
 
+// Existing hard links share an identity even if their absolute paths differ.
+QString PathKey(const QString& path) {
+    const QFileInfo info(path);
+#ifdef _WIN32
+    FileIdentity identity;
+    if (info.exists() && ReadFileIdentity(info.absoluteFilePath(), &identity)) {
+        return QStringLiteral("id:%1:%2:%3").arg(identity.volume_serial)
+            .arg(identity.file_index_high).arg(identity.file_index_low);
+    }
+#endif
+    QString key = info.canonicalFilePath();
+    if (key.isEmpty()) {
+        const auto parent = info.absoluteDir().canonicalPath();
+        key = parent.isEmpty() ? NormalizedAbsolutePath(path) : QDir(parent).filePath(info.fileName());
+    }
+#ifdef _WIN32
+    key = key.toCaseFolded();
+#endif
+    return key;
+}
+
+QStringList DatasetPaths(const QString& path) {
+    return QFileInfo(path).suffix().compare("shp", Qt::CaseInsensitive) == 0
+               ? ShapefilePaths(path) : QStringList{QFileInfo(path).absoluteFilePath()};
+}
+
 }  // namespace
+
+OperationResult DatasetInspector::ValidateBatchPaths(
+    const QVector<BatchJobRequest>& requests, QStringList* existing,
+    const QStringList& other_inputs) {
+    if (existing) existing->clear();
+    QSet<QString> inputs;
+    const auto protect = [&](const QString& path) {
+        if (!path.isEmpty()) {
+            for (const auto& file : DatasetPaths(path)) inputs.insert(PathKey(file));
+        }
+    };
+    for (const auto& path : other_inputs) protect(path);
+    for (const auto& raw : requests) {
+        const auto request = EffectiveBatchRequest(raw);
+        protect(request.input_path);
+        protect(request.study_area_path);
+        if (request.operation != BatchOperation::kSample) continue;
+        const auto& parameters = request.sampling_parameters;
+        if (request.sampling_method == SamplingMethod::kCluster) {
+            protect(parameters.cluster_layer_path);
+        } else if (request.sampling_method == SamplingMethod::kStratified &&
+                   parameters.stratification_source == StratificationSource::kExternalLayer) {
+            protect(parameters.stratification_layer_path);
+        }
+    }
+
+    QSet<QString> outputs;
+    for (const auto& request : requests) {
+        if (request.operation == BatchOperation::kImport || request.output_path.isEmpty()) continue;
+        QString target = request.output_path;
+        if (OutputPathIsDirectory(request.operation)) {
+            // The runner sends one ROI or one CSV to each producer.
+            const bool sample = request.operation == BatchOperation::kSample;
+            target = BatchCsvPath(request.operation, target,
+                                  sample ? request.study_area_path : request.input_path, 1);
+        }
+        for (const auto& file : DatasetPaths(target)) {
+            const auto key = PathKey(file);
+            const auto display = QDir::toNativeSeparators(file);
+            if (inputs.contains(key)) {
+                return OperationResult::Fail(QStringLiteral(
+                    "输出与输入或研究区冲突，请更换输出位置：%1").arg(display));
+            }
+            if (outputs.contains(key)) {
+                return OperationResult::Fail(QStringLiteral(
+                    "多个批处理任务使用了相同的输出路径：%1").arg(display));
+            }
+            outputs.insert(key);
+            const QFileInfo info(file);
+            if (info.isSymLink() || (info.exists() && !info.isFile())) {
+                return OperationResult::Fail(QStringLiteral("输出目标不是普通文件：%1").arg(display));
+            }
+            if (!info.exists()) continue;
+            if (existing) {
+                existing->append(file);
+            } else if (!request.approved_outputs.contains(file)) {
+                return OperationResult::Fail(QStringLiteral(
+                    "输出文件已存在且未确认覆盖，请重新检查：%1").arg(display));
+            }
+        }
+    }
+    return OperationResult::Ok();
+}
 
 OperationResult DatasetInspector::Inspect(
     const QString& path,
@@ -657,8 +747,9 @@ OperationResult DatasetInspector::Inspect(
 }
 
 OperationResult DatasetInspector::ValidateRequest(
-    const BatchJobRequest& request,
+    const BatchJobRequest& raw_request,
     QStringList* warnings) {
+    const auto request = EffectiveBatchRequest(raw_request);
     QStringList next_warnings;
     DatasetInfo input_info;
     const bool requires_csv_crs =
@@ -774,6 +865,11 @@ OperationResult DatasetInspector::ValidateRequest(
         next_warnings += study_area_info.warnings;
     }
 
+    if (request.dataset_type == BatchDatasetType::kRaster &&
+        request.raster_content == RasterContentType::kClassification &&
+        request.resampling != RasterResampling::kNearest) {
+        return OperationResult::Fail(QStringLiteral("分类栅格必须使用最近邻重采样。"));
+    }
     if (!request.target_crs.trimmed().isEmpty()) {
         const CrsInfo target =
             CrsService::ParseDefinition(request.target_crs);

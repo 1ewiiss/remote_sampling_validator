@@ -1,5 +1,6 @@
 #pragma once
 
+#include "src/core/accuracy_calculator.h"
 #include "src/ui/remote_sampling_validator.h"
 
 #include <QtCore/QDateTime>
@@ -77,12 +78,8 @@ namespace remote_sampling_validator_internal {
         }
     };
 
-    struct AccuracySampleSelection {
+    struct AccuracySampleSelection : sampling::AccuracyExclusions {
         QVector<sampling::Sample> eligible_samples;
-        int pending_count = 0;
-        int invalid_ground_truth_count = 0;
-        int quality_e_count = 0;
-        int invalid_classified_label_count = 0;
     };
 
     /**
@@ -155,17 +152,6 @@ namespace remote_sampling_validator_internal {
      */
     AccuracySampleSelection SelectSamplesForAccuracy(
         const QVector<sampling::Sample>& samples);
-
-    /**
-     * @brief Rejects batch requests that would publish to the same path.
-     * @param requests Immutable requests prepared by the batch UI.
-     * @param error_message Receives a user-facing collision description.
-     * @return True when every non-empty output path is unique after absolute
-     *         path normalization and Windows case folding.
-     */
-    bool ValidateUniqueBatchOutputPaths(
-        const QVector<sampling::BatchJobRequest>& requests,
-        QString* error_message);
 
     /**
      * @brief Resolves sample set sampling method using the documented compatibility rules.

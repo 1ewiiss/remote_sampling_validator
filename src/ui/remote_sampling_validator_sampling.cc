@@ -8,7 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <thread>
+#include <functional>
+#include <QtCore/QThread>
 #include <utility>
 
 #include <QtCore/QRect>
@@ -51,6 +52,21 @@
 #include <QtGui/QFontMetrics>
 
 namespace {
+
+// Workers own their readers and snapshots. Only deliver the result after
+// those resources have been released, and only to a live window.
+template<typename Work>
+void RunSamplingJob(QObject* window, Work work) {
+	auto apply = std::make_shared<std::function<void()>>();
+	auto* thread = QThread::create([work, apply] {
+		*apply = work();
+	});
+	QObject::connect(thread, &QThread::finished, window,
+		[apply] { (*apply)(); }, Qt::QueuedConnection);
+	QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+	thread->start();
+}
+
 
 	constexpr int kSamplingParameterMinimumHeight = 300;
 	constexpr int kSamplingPreviewMinimumHeight = 220;
@@ -1988,6 +2004,7 @@ HandleBrowseClusterLayer() {
 }
 void RemoteSamplingValidator::
 HandleRefreshStratumPlan() {
+	if (is_sampling_busy_ || is_batch_running_) return;
 	sampling::SamplingParameters parameters;
 	QStringList errors;
 	QHash<QWidget*, QStringList> field_errors;
@@ -2038,9 +2055,7 @@ HandleRefreshStratumPlan() {
 	const sampling::SamplingParameters snapshot =
 		parameters;
 
-	++stratum_refresh_generation_;
-	const quint64 generation =
-		stratum_refresh_generation_;
+	const quint64 generation = ++sampling_generation_;
 
 	stratum_plan_status_label_->setText(
 		tr("[刷新中] 正在后台读取分层统计和计划……"));
@@ -2053,11 +2068,7 @@ HandleRefreshStratumPlan() {
 		true,
 		tr("正在刷新分层计划……"));
 
-	if (stratum_refresh_thread_.joinable()) {
-		stratum_refresh_thread_.join();
-	}
-
-	stratum_refresh_thread_ = std::thread(
+	RunSamplingJob(this,
 		[this, generation, raster_file_path,
 			roi_file_path, target_projection_wkt,
 			snapshot]() {
@@ -2086,16 +2097,13 @@ HandleRefreshStratumPlan() {
 			ok = result.ok;
 			message = result.message;
 
-			QMetaObject::invokeMethod(
-				this,
-				[this, generation, ok, message, plan]() {
-					ApplyStratumPlanRefreshResult(
-						generation,
-						ok,
-						message,
-						plan);
-				},
-				Qt::QueuedConnection);
+			return [this, generation, ok, message, plan]() {
+				ApplyStratumPlanRefreshResult(
+					generation,
+					ok,
+					message,
+					plan);
+			};
 		});
 }
 
@@ -2105,15 +2113,15 @@ ApplyStratumPlanRefreshResult(
 	bool ok,
 	const QString& message,
 	const QVector<sampling::StratumPlanRow>& plan) {
-	if (stratum_refresh_thread_.joinable()) {
-		stratum_refresh_thread_.join();
-	}
-
-	if (generation != stratum_refresh_generation_) {
+	if (!is_sampling_busy_ || generation != sampling_generation_) {
 		return;
 	}
 
 	SetSamplingBusy(false);
+	if (!raster_reader_ || !raster_reader_->IsOpen() ||
+		!vector_reader_ || !vector_reader_->IsOpen()) {
+		return;
+	}
 
 	if (!ok) {
 		stratum_plan_status_label_->setText(
@@ -2197,6 +2205,7 @@ ApplyStratumPlanRefreshResult(
 
 void RemoteSamplingValidator::
 HandleRefreshClusterInfo() {
+	if (is_sampling_busy_ || is_batch_running_) return;
 	sampling::SamplingParameters parameters;
 	QStringList errors;
 	QHash<QWidget*, QStringList> field_errors;
@@ -2245,9 +2254,7 @@ HandleRefreshClusterInfo() {
 	const QString roi_file_path =
 		vector_reader_->info().file_path;
 
-	++cluster_refresh_generation_;
-	const quint64 generation =
-		cluster_refresh_generation_;
+	const quint64 generation = ++sampling_generation_;
 
 	available_cluster_count_label_->setText(
 		tr("[刷新中] 正在后台读取可用群数量……"));
@@ -2260,11 +2267,7 @@ HandleRefreshClusterInfo() {
 		true,
 		tr("正在刷新聚类信息……"));
 
-	if (cluster_refresh_thread_.joinable()) {
-		cluster_refresh_thread_.join();
-	}
-
-	cluster_refresh_thread_ = std::thread(
+	RunSamplingJob(this,
 		[this, generation, cluster_file_path,
 			cluster_id_field, target_projection_wkt,
 			roi_file_path]() {
@@ -2290,17 +2293,14 @@ HandleRefreshClusterInfo() {
 			ok = result.ok;
 			message = result.message;
 
-			QMetaObject::invokeMethod(
-				this,
-				[this, generation, ok, message,
-					available_count]() {
-					ApplyClusterInfoRefreshResult(
-						generation,
-						ok,
-						message,
-						available_count);
-				},
-				Qt::QueuedConnection);
+			return [this, generation, ok, message,
+				available_count]() {
+				ApplyClusterInfoRefreshResult(
+					generation,
+					ok,
+					message,
+					available_count);
+			};
 		});
 }
 
@@ -2310,15 +2310,15 @@ ApplyClusterInfoRefreshResult(
 	bool ok,
 	const QString& message,
 	int available_count) {
-	if (cluster_refresh_thread_.joinable()) {
-		cluster_refresh_thread_.join();
-	}
-
-	if (generation != cluster_refresh_generation_) {
+	if (!is_sampling_busy_ || generation != sampling_generation_) {
 		return;
 	}
 
 	SetSamplingBusy(false);
+	if (!raster_reader_ || !raster_reader_->IsOpen() ||
+		!vector_reader_ || !vector_reader_->IsOpen()) {
+		return;
+	}
 
 	if (!ok) {
 		available_cluster_count_label_->setText(
@@ -3094,6 +3094,18 @@ RefreshSamplingDesign() {
 			UiTheme::FeedbackState::kError);
 	}
 
+	const bool controls_enabled =
+		!is_sampling_busy_ && !is_batch_running_;
+
+	sampling_method_combo_box_->setEnabled(
+		controls_enabled);
+
+	sampling_parameter_stack_->setEnabled(
+		controls_enabled);
+
+	sampling_preview_stack_->setEnabled(
+		controls_enabled);
+
 	generate_samples_button_->setEnabled(
 		is_valid &&
 		!is_sampling_busy_ &&
@@ -3109,18 +3121,8 @@ SetSamplingBusy(
 	}
 
 	is_sampling_busy_ = busy;
-
-	const bool controls_enabled =
-		!busy && !is_batch_running_;
-
-	sampling_method_combo_box_->setEnabled(
-		controls_enabled);
-
-	sampling_parameter_stack_->setEnabled(
-		controls_enabled);
-
-	sampling_preview_stack_->setEnabled(
-		controls_enabled);
+	UpdateBatchButtons();
+	sample_review_editor_widget_->setEnabled(!busy);
 
 	if (busy && !progress_text.isEmpty()) {
 		sampling_progress_bar_->setFormat(
@@ -3227,9 +3229,7 @@ HandleGenerateSamples() {
 		? stratum_plan_
 		: QVector<sampling::StratumPlanRow>();
 
-	++sample_generation_generation_;
-	const quint64 generation =
-		sample_generation_generation_;
+	const quint64 generation = ++sampling_generation_;
 
 	SetSamplingBusy(
 		true,
@@ -3238,11 +3238,7 @@ HandleGenerateSamples() {
 	statusBar()->showMessage(
 		tr("正在生成样本……"));
 
-	if (sample_generation_thread_.joinable()) {
-		sample_generation_thread_.join();
-	}
-
-	sample_generation_thread_ = std::thread(
+	RunSamplingJob(this,
 		[this, generation, method, raster_file_path,
 			roi_file_path, target_projection_wkt,
 			snapshot, expected_plan]() {
@@ -3278,18 +3274,15 @@ HandleGenerateSamples() {
 			ok = result.ok;
 			message = result.message;
 
-			QMetaObject::invokeMethod(
-				this,
-				[this, generation, method, ok, message,
-					next_samples]() {
-					ApplySampleGenerationResult(
-						generation,
-						method,
-						ok,
-						message,
-						next_samples);
-				},
-				Qt::QueuedConnection);
+			return [this, generation, method, ok, message,
+				next_samples]() {
+				ApplySampleGenerationResult(
+					generation,
+					method,
+					ok,
+					message,
+					next_samples);
+			};
 		});
 }
 
@@ -3300,15 +3293,15 @@ ApplySampleGenerationResult(
 	bool ok,
 	const QString& message,
 	const QVector<sampling::Sample>& samples) {
-	if (sample_generation_thread_.joinable()) {
-		sample_generation_thread_.join();
-	}
-
-	if (generation != sample_generation_generation_) {
+	if (!is_sampling_busy_ || generation != sampling_generation_) {
 		return;
 	}
 
 	SetSamplingBusy(false);
+	if (!raster_reader_ || !raster_reader_->IsOpen() ||
+		!vector_reader_ || !vector_reader_->IsOpen()) {
+		return;
+	}
 
 	if (!ok) {
 		sampling_error_label_->setText(

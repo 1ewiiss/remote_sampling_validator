@@ -81,6 +81,8 @@ public:
         const QVector<sampling::Sample>& samples,
         QString* error_message = nullptr);
 
+    void SetLayersChangedCallback(std::function<void()> callback);
+
     using SampleSelectedCallback =
         std::function<void(int sample_index)>;
 
@@ -291,6 +293,7 @@ private:
     int zoom_steps_ = 0;
 
     int selected_sample_index_ = -1;
+    std::function<void()> layers_changed_;
     SampleSelectedCallback sample_selected_callback_;
 };
 

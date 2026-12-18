@@ -5,6 +5,7 @@
 #include "src/core/environment_checker.h"
 #include "src/ui/remote_sampling_validator_internal.h"
 
+#include <QtCore/QSignalBlocker>
 #include <QtWidgets/QAction>
 #include <QtWidgets/QDockWidget>
 #include <QtWidgets/QTreeWidgetItem>
@@ -183,7 +184,7 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 			tr("等待创建任务"),
 			QStyle::SP_MessageBoxInformation);
 		add_status_row(
-			tr("精度报告"),
+			tr("样本精度报告"),
 			tr("等待创建任务"),
 			QStyle::SP_MessageBoxInformation);
 	}
@@ -232,7 +233,7 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 		}
 
 		add_status_row(
-			tr("精度报告"),
+			tr("样本精度报告"),
 			report_status,
 			report_icon);
 	}
@@ -243,7 +244,7 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 
 	if (!has_active_task_) {
 		task_home_next_step_label_->setText(
-			tr("下一步：新建验证任务，然后加载分类图和研究区。"));
+			tr("新建任务后，可加载分类图和研究区进行样本精度评估，或按 Ctrl+7 进入土地覆盖精度评估。"));
 		task_home_primary_button_->setText(
 			tr("新建任务"));
 		return;
@@ -251,7 +252,7 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 
 	if (!classification_ready) {
 		task_home_next_step_label_->setText(
-			tr("下一步：加载分类图。分类图是研究区和样本坐标处理的基础。"));
+			tr("样本精度评估请先添加分类图。有分类图和本地光谱影像时，按 Ctrl+7 进入土地覆盖精度评估。"));
 		task_home_primary_button_->setText(
 			tr("添加分类图"));
 		return;
@@ -259,7 +260,7 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 
 	if (!study_area_ready) {
 		task_home_next_step_label_->setText(
-			tr("下一步：加载研究区，限定抽样和精度评价的空间范围。"));
+			tr("下一步：加载研究区，限定抽样和样本精度评估的空间范围。"));
 		task_home_primary_button_->setText(
 			tr("添加研究区"));
 		return;
@@ -292,7 +293,7 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 	if (!accuracy_report_ready &&
 		eligible_sample_count <= 0) {
 		task_home_next_step_label_->setText(
-			tr("下一步：当前没有可用于精度评价的样本。"
+			tr("当前没有符合评估条件的样本。"
 				"请检查真实类别、质量等级和分类值。"));
 
 		task_home_primary_button_->setText(
@@ -302,23 +303,23 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 
 	if (!accuracy_report_ready) {
 		task_home_next_step_label_->setText(
-			tr("下一步：已有 %1 个精度有效样本，请生成精度报告。")
+			tr("下一步：已有 %1 个精度有效样本，请生成样本精度报告。")
 			.arg(eligible_sample_count));
 
 		task_home_primary_button_->setText(
-			tr("前往精度评价"));
+			tr("前往样本精度评估"));
 		return;
 	}
 
 	task_home_next_step_label_->setText(
-		tr("任务完整：分类图、研究区、样本点和精度报告均已就绪。"));
+		tr("任务完整：分类图、研究区、样本点和样本精度报告均已就绪。"));
 
 	UiTheme::SetFeedbackState(
 		task_home_next_step_label_,
 		UiTheme::FeedbackState::kSuccess);
 
 	task_home_primary_button_->setText(
-		tr("查看精度评价"));
+		tr("查看样本精度报告"));
 }
 
 void RemoteSamplingValidator::CheckCoreEnvironment() {
@@ -574,7 +575,9 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	map_stack->addWidget(map_canvas_);
 	auto* seed47_map = new MapCanvas(map_stack);
 	seed47_map->setObjectName("seed47_map_canvas");
-	seed47_map->setAccessibleName(tr("Seed 47 评估地图"));
+	seed47_map->setAccessibleName(tr("土地覆盖精度评估地图"));
+	seed47_map->setAccessibleDescription(
+		tr("在右侧选择土地覆盖分类图和光谱影像，点击“生成评估样点”后在此查看样点。"));
 	map_stack->addWidget(seed47_map);
 	map_canvas_->setAccessibleName(tr("地图工作区"));
 	map_canvas_->SetSampleSelectedCallback(
@@ -590,8 +593,19 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		[active_map] { active_map()->ZoomIn(); });
 	connect(zoom_out_action_, &QAction::triggered, map_stack,
 		[active_map] { active_map()->ZoomOut(); });
-	connect(pan_action_, &QAction::toggled, map_canvas_, &MapCanvas::SetPanEnabled);
-	connect(pan_action_, &QAction::toggled, seed47_map, &MapCanvas::SetPanEnabled);
+	connect(pan_action_, &QAction::toggled, map_stack,
+		[active_map](bool enabled) { active_map()->SetPanEnabled(enabled); });
+	const auto refresh_map_actions = [this, active_map] {
+		const auto* map = active_map();
+		fit_classification_action_->setEnabled(map->HasLayer(MapLayerType::kClassificationMap));
+		fit_study_area_action_->setEnabled(map->HasLayer(MapLayerType::kStudyArea));
+		const QSignalBlocker blocker(pan_action_);
+		pan_action_->setChecked(map->dragMode() == QGraphicsView::ScrollHandDrag);
+	};
+	map_canvas_->SetLayersChangedCallback(refresh_map_actions);
+	seed47_map->SetLayersChangedCallback(refresh_map_actions);
+	connect(map_stack, &QStackedWidget::currentChanged, this, refresh_map_actions);
+	refresh_map_actions();
 	connect(fit_classification_action_, &QAction::triggered, map_stack,
 		[active_map] { active_map()->FitToLayer(MapLayerType::kClassificationMap); });
 	connect(fit_study_area_action_, &QAction::triggered, map_stack,
@@ -641,7 +655,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 
 	auto* workflow_title_label =
 		new QLabel(
-			tr("工作流程"),
+			tr("工作流程与独立工具"),
 			task_home_page);
 
 	UiTheme::SetTextRole(
@@ -679,16 +693,18 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		tr("01｜数据导入"),
 		tr("02｜抽样设计"),
 		tr("03｜样本确认"),
-		tr("04｜精度评价"),
-		tr("05｜批处理"),
+		tr("04｜样本精度评估"),
+		tr("批处理"),
+		tr("土地覆盖精度评估"),
 	};
 
 	const QStringList workflow_descriptions = {
 		tr("加载分类图、研究区或已有样本"),
 		tr("选择抽样方法并生成样本"),
 		tr("填写真实类别和质量信息"),
-		tr("生成并导出精度报告"),
-		tr("处理多个研究区任务"),
+		tr("用已确认样本生成报告"),
+		tr("批量处理多个文件"),
+		tr("分类图与光谱影像抽样（Ctrl+7）"),
 	};
 
 	for (int index = 0;
@@ -704,11 +720,13 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		item->setText(
 			1,
 			workflow_descriptions.at(index));
+		item->setToolTip(0, workflow_steps.at(index));
+		item->setToolTip(1, workflow_descriptions.at(index));
 	}
 
 	auto* task_status_title_label =
 		new QLabel(
-			tr("当前任务状态"),
+			tr("样本精度评估进度"),
 			task_home_page);
 
 	UiTheme::SetTextRole(
@@ -720,7 +738,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	task_home_status_tree_widget_->setObjectName(
 		"task_home_status_tree_widget");
 	task_home_status_tree_widget_->setAccessibleName(
-		tr("当前任务状态"));
+		tr("样本精度评估进度"));
 	task_home_status_tree_widget_->setColumnCount(2);
 	task_home_status_tree_widget_->setHeaderLabels(
 		QStringList()
@@ -1013,9 +1031,9 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		tr("数据导入：加载分类图、研究区和已有样本"),
 		tr("抽样设计：设置抽样方法并生成样本"),
 		tr("样本确认：填写真实类别和质量信息"),
-		tr("精度评价：计算并导出精度结果"),
-		tr("批处理：执行多个研究区的批量任务"),
-		tr("Seed 47 评估：运行本地抽样并查看地图样点"),
+		tr("样本精度评估：根据已确认的样本计算精度并导出报告"),
+		tr("批处理：添加多个输入文件并按配置批量处理"),
+		tr("土地覆盖精度评估：用分类图和光谱影像生成样点，导入解译结果后计算面积加权精度"),
 	};
 
 	for (int index = 0;
@@ -1092,14 +1110,16 @@ void RemoteSamplingValidator::CreateCentralArea() {
 				return;
 			}
 
+			// Save the last page with the next explicit save. Navigation alone is not an edit.
 			task_state_.current_page_index = index;
-			MarkDirty();
 		});
 
 	main_splitter_->addWidget(task_tab_widget_);
 	main_splitter_->setStretchFactor(0, 5);
-	main_splitter_->setStretchFactor(1, 3);
-	main_splitter_->setSizes({ 800, 480 });
+	// Reserve room for all workflow names while allowing a narrower pane on small screens.
+	main_splitter_->setStretchFactor(1, 0);
+	task_tab_bar->ensurePolished();
+	main_splitter_->setSizes({ 800, task_tab_bar->sizeHint().width() + 8 });
 }
 
 void RemoteSamplingValidator::CreateDockWidgets() {
@@ -1115,8 +1135,8 @@ void RemoteSamplingValidator::CreateDockWidgets() {
 
 	layer_tree_widget_ =
 		new LayerTreeWidget(
-			tr("暂无图层\n"
-				"请先通过工具栏或“数据”菜单添加分类图。"),
+			tr("样本精度评估暂无图层\n"
+				"土地覆盖精度评估的样点直接显示在地图上。"),
 			layer_contents);
 
 	layer_tree_widget_->setObjectName(

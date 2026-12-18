@@ -7,6 +7,18 @@
 #include <QUuid>
 
 namespace sampling {
+
+QStringList ShapefilePaths(const QString& path) {
+    const QFileInfo info(path);
+    const QString base = info.dir().absoluteFilePath(info.completeBaseName());
+    QStringList paths;
+    for (const auto* suffix : {".shp", ".shx", ".dbf", ".prj", ".cpg", ".qix",
+                               ".sbn", ".sbx", ".shp.xml", ".qpj", ".fix"}) {
+        paths.append(base + suffix);
+    }
+    return paths;
+}
+
 namespace {
 
 QString UniqueBase(const QFileInfo& final_info, const QString& role) {
@@ -25,13 +37,9 @@ QString BasePath(const QString& path) {
 }
 
 QStringList DatasetMembers(const QString& path) {
-    const QFileInfo info(path);
-    const QFileInfoList entries = info.dir().entryInfoList(
-        {info.completeBaseName() + ".*"}, QDir::Files, QDir::Name);
     QStringList paths;
-    paths.reserve(entries.size());
-    for (const QFileInfo& entry : entries) {
-        paths.push_back(entry.absoluteFilePath());
+    for (const auto& member : ShapefilePaths(path)) {
+        if (QFileInfo(member).isFile()) paths.append(member);
     }
     return paths;
 }
@@ -101,14 +109,14 @@ OperationResult CommitShapefileSet(
     }
 
     const QFileInfo final_info(final_path);
-    const QString final_base = BasePath(final_path);
+    const QString final_base = QFileInfo(BasePath(final_path)).absoluteFilePath();
     const QString backup_base = UniqueBase(final_info, "backup");
     const QStringList existing_members = DatasetMembers(final_path);
     const QStringList temporary_members = DatasetMembers(temporary_path);
 
     QStringList backed_up_extensions;
     for (const QString& member : existing_members) {
-        const QString extension = QFileInfo(member).suffix();
+        const QString extension = member.mid(final_base.size() + 1);
         if (!QFile::rename(member, PathWithExtension(backup_base, extension))) {
             for (const QString& restored_extension : backed_up_extensions) {
                 QFile::rename(
@@ -122,8 +130,9 @@ OperationResult CommitShapefileSet(
     }
 
     QStringList published_extensions;
+    const QString temporary_base = QFileInfo(BasePath(temporary_path)).absoluteFilePath();
     for (const QString& member : temporary_members) {
-        const QString extension = QFileInfo(member).suffix();
+        const QString extension = member.mid(temporary_base.size() + 1);
         if (!QFile::rename(member, PathWithExtension(final_base, extension))) {
             for (const QString& published_extension : published_extensions) {
                 QFile::remove(PathWithExtension(final_base, published_extension));

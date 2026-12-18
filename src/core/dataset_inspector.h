@@ -3,6 +3,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include "batch_job.h"
 #include "core_types.h"
@@ -40,6 +41,13 @@ public:
         const QString& path,
         const QString& explicit_csv_crs,
         DatasetInfo* output);
+
+    // Check the complete submission before starting any writer. Collect the
+    // exact existing files for confirmation, or enforce previous approval.
+    static OperationResult ValidateBatchPaths(
+        const QVector<BatchJobRequest>& requests,
+        QStringList* existing = nullptr,
+        const QStringList& other_inputs = {});
 
     // Validates paths, operation-specific requirements, CRS definitions and
     // a conservative output free-space floor before a job is dispatched.

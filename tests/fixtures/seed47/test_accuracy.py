@@ -74,7 +74,7 @@ class AccuracyReportTests(unittest.TestCase):
         )
 
         metadata = dict(tables["任务与统计说明"])
-        self.assertEqual(metadata["本地 24 波段光谱 TIFF"], accuracy.NA)
+        self.assertEqual(metadata["24 波段光谱影像"], accuracy.NA)
 
 
 if __name__ == "__main__":
