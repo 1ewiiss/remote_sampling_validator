@@ -35,6 +35,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QProgressBar>
@@ -48,6 +49,7 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
@@ -321,26 +323,38 @@ bool ValidInterpretation(const QJsonObject& value, const QJsonObject& plan, cons
     return value.value("labelled").toInt(-1) == labelled && value.value("mode").toString() == mode;
 }
 
-bool SaveGeneratedFile(const QString& source, const QString& target, const QByteArray& signature, QString* error) {
+bool SaveGeneratedFile(const QString& source, const QString& target, const QByteArray& signature,
+    QString* error, bool allow_overwrite = true) {
     QFile input(source);
     if (!input.open(QIODevice::ReadOnly) || !input.peek(signature.size()).startsWith(signature)) {
         *error = QObject::tr("无法读取待导出的文件：%1").arg(QDir::toNativeSeparators(source));
         return false;
     }
 
-    QSaveFile output(target);
-    if (output.open(QIODevice::WriteOnly)) {
+    auto copy = [&input](QFileDevice& output) {
         char buffer[64 * 1024];
         qint64 read = input.read(buffer, sizeof(buffer));
         while (read > 0 && output.write(buffer, read) == read) {
             read = input.read(buffer, sizeof(buffer));
         }
-        if (read == 0 && output.commit()) {
+        return read == 0;
+    };
+    QString detail;
+    if (allow_overwrite) {
+        QSaveFile output(target);
+        if (output.open(QIODevice::WriteOnly) && copy(output) && output.commit()) return true;
+        detail = output.errorString();
+    } else {
+        // A file may have appeared while the worker was running. Rename without replacing it.
+        QTemporaryFile output(target + ".XXXXXX");
+        if (output.open() && copy(output) && output.flush() && output.rename(target)) {
+            output.setAutoRemove(false);
             return true;
         }
+        detail = output.errorString();
     }
     *error = QObject::tr("无法保存文件：%1\n%2").arg(QDir::toNativeSeparators(target),
-        input.error() == QFileDevice::NoError ? output.errorString() : input.errorString());
+        input.error() == QFileDevice::NoError ? detail : input.errorString());
     return false;
 }
 
@@ -776,15 +790,15 @@ public:
         product_load_timer_->setSingleShot(true);
         product_load_timer_->setInterval(350);
         connect(product_load_timer_, &QTimer::timeout, this, [this] {
-            if (!restoring_) {
+            if (!restoring_ && product_->isEnabled()) {
                 LoadProductPreview(false);
             }
         });
         connect(product_, &QLineEdit::textChanged, this, [this] {
-            product_load_timer_->start();
+            if (!restoring_) product_load_timer_->start();
         });
         connect(product_, &QLineEdit::editingFinished, this, [this] {
-            product_load_timer_->start();
+            if (product_->isEnabled()) product_load_timer_->start();
         });
         initial_form_ = ReadForm();
         for (const auto& field : TextFields()) {
@@ -852,6 +866,7 @@ public:
         const QScopedValueRollback<bool> restoring(restoring_, true);
         Q_ASSERT(!IsBusy());
         StopReviewJob();
+        product_load_timer_->stop();
         state_ = state;
         published_files_changed_ = false;
         selected_point_index_ = -1;
@@ -999,6 +1014,12 @@ private:
             {"t_low", low_}, {"t_review", review_}}};
     }
 
+    static double ReviewFraction(const QDoubleSpinBox* field) {
+        // Convert the two-decimal percentage through integer basis points.
+        // Decimal ceiling in the worker must see e.g. 0.072, not 0.07200000000000001.
+        return qRound(field->value() * 100.0) / 10000.0;
+    }
+
     QJsonObject ReadForm() const {
         QJsonObject form;
         for (const auto& field : TextFields()) {
@@ -1008,8 +1029,8 @@ private:
             const QString path = form.value(key).toString().trimmed();
             form.insert(key, path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath());
         }
-        form.insert("low_ratio", QString::number(low_ratio_->value() / 100.0, 'g', 12));
-        form.insert("medium_ratio", QString::number(medium_ratio_->value() / 100.0, 'g', 12));
+        form.insert("low_ratio", QString::number(ReviewFraction(low_ratio_), 'g', 12));
+        form.insert("medium_ratio", QString::number(ReviewFraction(medium_ratio_), 'g', 12));
         form.insert("legend", LegendText());
         form.insert("review_mode", mode_->currentData().toString());
         return form;
@@ -1025,10 +1046,14 @@ private:
         return lines.join('\n');
     }
 
+    static QString PaletteColorText(const QColor& color) {
+        return color.name(color.alpha() == 255 ? QColor::HexRgb : QColor::HexArgb);
+    }
+
     QJsonObject LegendColorsJson() const {
         QJsonObject colors;
         for (const LegendRow& row : legend_rows_) {
-            colors.insert(QString::number(row.code), row.color.name(QColor::HexRgb));
+            colors.insert(QString::number(row.code), PaletteColorText(row.color));
         }
         return colors;
     }
@@ -1052,9 +1077,9 @@ private:
         }
         row->color_button->setStyleSheet(
             QStringLiteral("QToolButton { background-color: %1; border: 1px solid #687986; border-radius: 3px; }")
-                .arg(row->color.name(QColor::HexRgb)));
+                .arg(PaletteColorText(row->color)));
         row->color_button->setToolTip(
-            tr("编码 %1 的颜色：%2，点击调整").arg(row->code).arg(row->color.name()));
+            tr("编码 %1 的颜色：%2，点击调整").arg(row->code).arg(PaletteColorText(row->color)));
     }
 
     void SetLegendEntries(const QVector<LegendRow>& entries) {
@@ -1136,14 +1161,22 @@ private:
         SetLegendEntries(rows);
     }
 
+    QMap<int, QColor> ClassPalette() const {
+        QMap<int, QColor> palette;
+        for (const LegendRow& row : legend_rows_) {
+            if (row.code >= std::numeric_limits<int>::min()
+                && row.code <= std::numeric_limits<int>::max()) {
+                palette.insert(static_cast<int>(row.code), row.color);
+            }
+        }
+        return palette;
+    }
+
     void ApplyPaletteToMap() {
         if (!classification_reader_ || !classification_reader_->IsOpen()) {
             return;
         }
-        QMap<int, QColor> palette;
-        for (const LegendRow& row : legend_rows_) {
-            palette.insert(static_cast<int>(row.code), row.color);
-        }
+        const QMap<int, QColor> palette = ClassPalette();
         const sampling::OperationResult applied =
             classification_reader_->ApplyClassPalette(palette);
         if (!applied.ok) {
@@ -1414,64 +1447,42 @@ private:
             return;
         }
 
-        QMap<qint64, QString> old_names;
-        QMap<qint64, QColor> old_colors;
+        // Historical projects can list unused categories and define their own order.
+        QVector<LegendRow> rows;
+        QMap<qint64, int> restored;
         if (preserve_legend) {
             for (const LegendRow& row : legend_rows_) {
-                old_names.insert(row.code, row.name_edit == nullptr
-                    ? row.name : row.name_edit->text().trimmed());
-                old_colors.insert(row.code, row.color);
+                restored.insert(row.code, rows.size());
+                rows.append(LegendRow{row.code, row.name_edit->text().trimmed(), row.color});
             }
         }
         const QMap<int, QColor> embedded = next->EmbeddedClassColors();
         const QMap<qint64, QColor> saved = LoadProductPalette(fingerprint);
         const QList<int> code_values = counts.keys();
-
-        bool old_complete = preserve_legend && !palette_source_.isEmpty()
-            && old_colors.size() == counts.size();
         bool embedded_complete = true;
-        bool saved_complete = saved.size() == counts.size();
+        bool saved_complete = true;
+        bool any_embedded = false;
         for (int code : code_values) {
-            if (!old_colors.contains(code)) old_complete = false;
-            if (!embedded.contains(code)) embedded_complete = false;
+            if (embedded.value(code).isValid()) any_embedded = true;
+            else embedded_complete = false;
             if (!saved.contains(code)) saved_complete = false;
         }
 
-        QVector<LegendRow> rows;
-        QString source;
-        if (old_complete) {
-            source = palette_source_.isEmpty() ? QStringLiteral("custom") : palette_source_;
-            for (int code : code_values) {
-                LegendRow row;
-                row.code = code;
-                row.name = old_names.value(code);
-                row.color = old_colors.value(code);
-                rows.push_back(row);
-            }
-        } else {
-            source = embedded_complete ? QStringLiteral("embedded")
-                : saved_complete ? QStringLiteral("saved") : QStringLiteral("temporary");
-            bool any_embedded = false;
-            for (int code : code_values) {
-                if (embedded.contains(code)) any_embedded = true;
-            }
-            if (!embedded_complete && !saved_complete && any_embedded) {
-                source = QStringLiteral("mixed");
-            }
-            for (int code : code_values) {
-                LegendRow row;
-                row.code = code;
-                row.name = preserve_legend ? old_names.value(code) : QString();
-                if (embedded_complete) {
-                    row.color = embedded.value(code);
-                } else if (saved_complete) {
-                    row.color = saved.value(code);
-                } else if (embedded.contains(code) && embedded.value(code).isValid()) {
-                    row.color = embedded.value(code);
-                } else {
-                    row.color = TemporaryPaletteColor(code);
-                }
-                rows.push_back(row);
+        const bool keep_colors = preserve_legend && !palette_source_.isEmpty();
+        QString source = keep_colors ? palette_source_
+            : embedded_complete ? QStringLiteral("embedded")
+            : saved_complete ? QStringLiteral("saved")
+            : any_embedded ? QStringLiteral("mixed") : QStringLiteral("temporary");
+        for (int code : code_values) {
+            const int index = restored.value(code, -1);
+            if (keep_colors && index >= 0) continue;
+            const QColor color = !embedded_complete && saved_complete ? saved.value(code)
+                : embedded.value(code).isValid() ? embedded.value(code) : TemporaryPaletteColor(code);
+            if (index >= 0) {
+                rows[index].color = color;
+            } else {
+                if (keep_colors) source = QStringLiteral("mixed");
+                rows.append(LegendRow{code, {}, color});
             }
         }
 
@@ -1485,11 +1496,7 @@ private:
         }
         palette_source_ = source;
         SetLegendEntries(rows);
-        QMap<int, QColor> palette;
-        for (const LegendRow& row : legend_rows_) {
-            palette.insert(static_cast<int>(row.code), row.color);
-        }
-        const sampling::OperationResult applied = classification_reader_->ApplyClassPalette(palette);
+        const sampling::OperationResult applied = classification_reader_->ApplyClassPalette(ClassPalette());
         if (!applied.ok) {
             SetStatus(tr("无法生成分类图配色：%1").arg(applied.message),
                 UiTheme::FeedbackState::kError);
@@ -1510,7 +1517,7 @@ private:
             points_visible_->setEnabled(false);
         }
         RefreshButtons();
-        SetStatus(tr("已识别 %1 个有效地类编码。").arg(legend_rows_.size()),
+        SetStatus(tr("已识别 %1 个有效地类编码。").arg(counts.size()),
             UiTheme::FeedbackState::kSuccess);
         if (!preserve_legend) {
             NotifyChanged();
@@ -1636,8 +1643,6 @@ private:
         pending_run.remove("finished_at");
         pending_run.remove("message");
         ReplaceLastRun(pending_run);
-        reference_warnings_.clear();
-        published_files_changed_ = false;
         SetStatus(tr("评估样点已生成，正在自动生成解译包…"), UiTheme::FeedbackState::kNone);
         progress_->setValue(92);
         RefreshButtons();
@@ -1688,10 +1693,11 @@ private:
         form->addRow(label, row);
 
         connect(browse, &QPushButton::clicked, this, [this, field, title, folder] {
+            if (!field->isEnabled()) return;
             const QString path = folder
                 ? QFileDialog::getExistingDirectory(this, title, field->text())
                 : QFileDialog::getOpenFileName(this, title, field->text(), tr("GeoTIFF (*.tif *.tiff)"));
-            if (!path.isEmpty()) {
+            if (field->isEnabled() && !path.isEmpty()) {
                 field->setText(QDir::toNativeSeparators(path));
                 if (field == product_ && product_load_timer_ != nullptr) {
                     product_load_timer_->start();
@@ -1735,10 +1741,18 @@ private:
         }
         QJsonArray codes;
         QJsonArray legend;
-        if (!ReadLegend(&codes, &legend)
-            || codes != saved.value("legend_codes").toArray()
-            || legend != saved.value("legend").toArray()) {
+        const QJsonArray saved_codes = saved.value("legend_codes").toArray();
+        const QJsonArray saved_legend = saved.value("legend").toArray();
+        if (!ReadLegend(&codes, &legend) || codes.size() != saved_codes.size()
+            || legend.size() != saved_legend.size()) {
             return false;
+        }
+        if (codes != saved_codes || legend != saved_legend) {
+            for (int i = 0; i < codes.size(); ++i) {
+                if (!saved_codes.contains(codes.at(i)) || !saved_legend.contains(legend.at(i))) {
+                    return false;
+                }
+            }
         }
         if (operation == "sample_local") {
             return ReadableTiff(spectral_) == QFileInfo(saved.value("spectral_tiff").toString()).absoluteFilePath();
@@ -1749,7 +1763,8 @@ private:
     bool MatchesPlan(const QJsonObject& plan) {
         QScopedValueRollback<bool> comparing(comparing_, true);
         QJsonObject parameters;
-        return ReadReviewParameters(&parameters) && parameters == plan.value("parameters").toObject();
+        return ReadReviewParameters(&parameters, mode_->currentData().toString())
+            && parameters == plan.value("parameters").toObject();
     }
 
     void RefreshButtons() {
@@ -1757,7 +1772,7 @@ private:
         const bool available = !running && !IsBusy();
         const bool has_pending = state_.contains("pending");
         const bool editable = available;
-        product_->setEnabled(editable);
+        product_->parentWidget()->setEnabled(editable);
         year_->setEnabled(editable);
         gee_project_->setEnabled(editable);
         budget_->setEnabled(editable);
@@ -1957,7 +1972,7 @@ private:
                 .arg(class_counts_.size()));
         }
 
-        if (include_review && !ReadReviewParameters(request, true)) {
+        if (include_review && !ReadReviewParameters(request, QStringLiteral("random"))) {
             return false;
         }
         request->insert("protocol_version", 1);
@@ -1974,7 +1989,7 @@ private:
         return true;
     }
 
-    bool ReadReviewParameters(QJsonObject* parameters, bool new_sampling = false) {
+    bool ReadReviewParameters(QJsonObject* parameters, const QString& review_mode) {
         double t_low = 0.0;
         double t_review = 0.0;
         if (!ParseRatio(low_, &t_low)) {
@@ -1983,14 +1998,13 @@ private:
         if (!ParseRatio(review_, &t_review) || t_low >= t_review) {
             return Invalid(review_, tr("中风险上限须大于低风险上限，且不大于 1。"));
         }
-        const QString review_mode = new_sampling ? QStringLiteral("random") : mode_->currentData().toString();
         if (review_mode != "full" && review_mode != "random") {
             return Invalid(mode_, tr("核验方式无效。"));
         }
         *parameters = QJsonObject{{"t_low", t_low}, {"t_review", t_review}, {"review_mode", review_mode}};
         if (review_mode == "random") {
-            const double low_ratio = low_ratio_->value() / 100.0;
-            const double medium_ratio = medium_ratio_->value() / 100.0;
+            const double low_ratio = ReviewFraction(low_ratio_);
+            const double medium_ratio = ReviewFraction(medium_ratio_);
             parameters->insert("review_ratios", QJsonObject{{"low", low_ratio}, {"medium", medium_ratio}});
         }
         return true;
@@ -2050,6 +2064,7 @@ private:
     }
 
     enum class ReviewOperation { Export, Import, Accuracy };
+    enum class PackageMode { SaveAs, Automatic, Retry };
 
     struct ReviewJob {
         QTemporaryDir directory{QDir::temp().filePath("seed47-review-XXXXXX")};
@@ -2061,18 +2076,46 @@ private:
         QJsonObject sampling_request;
         QJsonObject input_fingerprints;
         bool publish_pending = false;
-        bool automatic = false;
+        PackageMode package_mode = PackageMode::SaveAs;
+        bool overwrite_confirmed = false;
         QString report_inputs_id;
     };
 
+    // A restored project may have moved. Never use its target as a write path.
+    static QString RunPackagePath(const QJsonObject& pending) {
+        const QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        const QString id = pending.value("run_id").toString();
+        if (root.isEmpty() || QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces) != id) {
+            return {};
+        }
+        QDir directory(root);
+        const QStringList parts{"seed47", "runs", id, "output"};
+        for (const QString& part : parts) {
+            const QFileInfo child(directory.filePath(part));
+            if (!child.isDir() || child.isSymbolicLink() || child.isJunction()) return {};
+            directory.setPath(child.absoluteFilePath());
+        }
+        const QString path = directory.filePath("sample_package.zip");
+        const QFileInfo target(path);
+        if (path != QDir::fromNativeSeparators(pending.value("target").toString())
+            || target.isSymbolicLink() || target.isJunction() || (target.exists() && !target.isFile())) {
+            return {};
+        }
+        return path;
+    }
+
     void ExportReview() {
+        const bool pending = state_.contains("pending");
+        const QJsonObject pending_state = state_.value("pending").toObject();
+        const QString mode = pending
+            ? pending_state.value("review_parameters").toObject().value("review_mode").toString()
+            : mode_->currentData().toString();
         QJsonObject parameters;
-        if (!export_->isEnabled() || !ReadReviewParameters(&parameters)) {
+        if (!export_->isEnabled() || !ReadReviewParameters(&parameters, mode)) {
             return;
         }
         const QJsonObject review = state_.value("review").toObject();
         const auto plan = review.value("plan").toObject();
-        const bool pending = state_.contains("pending");
         if (!pending && !plan.isEmpty() && plan.value("parameters").toObject() != parameters
             && !ConfirmReplacement(false)) return;
         QFileDialog dialog(this, tr("保存样点解译包"));
@@ -2080,10 +2123,15 @@ private:
         dialog.setFileMode(QFileDialog::AnyFile);
         dialog.setNameFilter(tr("样点解译包 (*.zip)"));
         dialog.setDefaultSuffix("zip");
-        const QString default_path = review.value("last_export_path").toString(
-            pending ? state_.value("pending").toObject().value("target").toString()
-                    : QStringLiteral("sample_package.zip"));
-        dialog.selectFile(default_path);
+        const QString default_path = pending ? RunPackagePath(pending_state)
+            : review.value("last_export_path").toString();
+        if (!default_path.isEmpty()) {
+            const QFileInfo file(default_path);
+            dialog.setDirectory(file.absolutePath());
+            dialog.selectFile(file.fileName());
+        } else {
+            dialog.selectFile(QStringLiteral("sample_package.zip"));
+        }
         if (dialog.exec() != QDialog::Accepted) {
             return;
         }
@@ -2093,7 +2141,6 @@ private:
             return;
         }
         if (pending) {
-            const QJsonObject pending_state = state_.value("pending").toObject();
             const QJsonObject run = FindRunById(state_,
                 pending_state.value("run_id").toString());
             if (run.isEmpty()) {
@@ -2105,7 +2152,7 @@ private:
                 pending_state.value("result").toObject(),
                 run.value("request").toObject(),
                 run.value("input_fingerprints").toObject(),
-                true, false);
+                true);
         } else {
             StartReviewJob(ReviewOperation::Export, target, parameters);
         }
@@ -2138,13 +2185,17 @@ private:
                 UiTheme::FeedbackState::kError);
             return;
         }
-        StartReviewJob(ReviewOperation::Export,
-            pending.value("target").toString(),
+        const QString path = RunPackagePath(pending);
+        if (path.isEmpty()) {
+            FailPackaging(tr("原运行目录或解译包路径无效，请使用“另存为…”选择保存位置。"));
+            return;
+        }
+        StartReviewJob(ReviewOperation::Export, path,
             pending.value("review_parameters").toObject(),
             pending.value("result").toObject(),
             run.value("request").toObject(),
             run.value("input_fingerprints").toObject(),
-            true, automatic);
+            true, automatic ? PackageMode::Automatic : PackageMode::Retry);
     }
 
     void RetryPackaging() {
@@ -2179,7 +2230,10 @@ private:
     void StartReviewJob(ReviewOperation operation, const QString& path, const QJsonObject& parameters,
         const QJsonObject& sample_override = {}, const QJsonObject& sampling_override = {},
         const QJsonObject& fingerprint_override = {}, bool publish_pending = false,
-        bool automatic = false) {
+        PackageMode package_mode = PackageMode::SaveAs) {
+        // The native Save As dialog confirms replacement of an existing file.
+        const bool overwrite_confirmed = operation == ReviewOperation::Export
+            && package_mode == PackageMode::SaveAs && QFileInfo::exists(path);
         RefreshButtons();
         if (IsBusy() || (process_ != nullptr && process_->IsRunning())) return;
         if (!publish_pending) {
@@ -2195,15 +2249,20 @@ private:
             sampling = published_run.value("request").toObject();
             fingerprints = published_run.value("input_fingerprints").toObject();
         }
+        QHash<QString, QString> checked;
+        const auto issues = CheckInputs(sampling, fingerprints, &checked, true);
         if (!publish_pending) {
-            QHash<QString, QString> checked;
-            const auto issues = CheckInputs(sampling, fingerprints, &checked, true);
             published_files_changed_ = !issues.messages.isEmpty();
             RefreshButtons();
-            if (published_files_changed_) {
-                SetStatus(issues.messages.first() + tr("。请恢复原文件或重新抽样。"), UiTheme::FeedbackState::kWarning);
-                return;
+        }
+        if (!issues.messages.isEmpty()) {
+            const QString error = issues.messages.first() + tr("。请恢复原文件或重新抽样。");
+            if (publish_pending) {
+                FailPackaging(error);
+            } else {
+                SetStatus(error, UiTheme::FeedbackState::kWarning);
             }
+            return;
         }
         const QString worker = RuntimePath("SEED47_WORKER", "python/seed47/worker.py");
         if (!QFileInfo(worker).isFile()) {
@@ -2227,12 +2286,13 @@ private:
         }
         job->operation = operation;
         job->path = path;
+        job->overwrite_confirmed = overwrite_confirmed;
         job->parameters = parameters;
         job->sample_result = result;
         job->sampling_request = sampling;
         job->input_fingerprints = fingerprints;
         job->publish_pending = publish_pending;
-        job->automatic = automatic;
+        job->package_mode = package_mode;
         const bool importing = operation == ReviewOperation::Import;
         const bool reporting = operation == ReviewOperation::Accuracy;
         const QDir directory(job->directory.path());
@@ -2278,7 +2338,7 @@ private:
         }
         SetStatus(reporting ? tr("正在计算面积加权精度…")
             : importing ? tr("正在校验解译工作簿…")
-            : publish_pending && automatic ? tr("样点已生成，正在自动生成解译包…")
+            : package_mode == PackageMode::Automatic ? tr("样点已生成，正在自动生成解译包…")
             : tr("正在生成样点解译包…"));
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert("PYTHONIOENCODING", "utf-8");
@@ -2383,8 +2443,34 @@ private:
             }
             return;
         }
+        bool allow_overwrite = job.overwrite_confirmed;
+        if (job.publish_pending) {
+            if (job.package_mode != PackageMode::SaveAs) {
+                allow_overwrite = QFileInfo::exists(job.path);
+                if (allow_overwrite
+                    && QMessageBox::warning(this, tr("确认覆盖解译包"),
+                        tr("以下文件已存在，是否覆盖？\n%1").arg(QDir::toNativeSeparators(job.path)),
+                        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
+                    FailPackaging(tr("已取消覆盖，待打包样点已保留，可使用“另存为…”。"));
+                    return;
+                }
+            }
+            // The worker can run for a while, and the overwrite prompt runs a nested event loop.
+            QHash<QString, QString> checked;
+            const auto issues = CheckInputs(job.sampling_request, job.input_fingerprints, &checked, true);
+            if (!issues.messages.isEmpty()) {
+                FailPackaging(issues.messages.first() + tr("。请恢复原文件或重新抽样。"));
+                return;
+            }
+            if (job.package_mode != PackageMode::SaveAs
+                && RunPackagePath(state_.value("pending").toObject()) != job.path) {
+                FailPackaging(tr("运行目录或解译包路径已变化，请使用“另存为…”。"));
+                return;
+            }
+        }
         QString error;
-        if (!SaveGeneratedFile(output.filePath("sample_package.zip"), job.path, "PK\x03\x04", &error)) {
+        if (!SaveGeneratedFile(output.filePath("sample_package.zip"), job.path, "PK\x03\x04",
+                &error, allow_overwrite)) {
             if (job.publish_pending) {
                 FailPackaging(error);
             } else {
@@ -2689,7 +2775,7 @@ private:
         return has_preview;
     }
 
-    MapCanvas* map_;
+    QPointer<MapCanvas> map_;
     const std::function<void()> changed_;
     QString job_id_;
     QJsonObject initial_form_;
