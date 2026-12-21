@@ -1,10 +1,9 @@
 """Fetch Sentinel-2 L1C spectra aligned to a Seed 47 evaluation grid."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict, dataclass, fields
 from http.client import IncompleteRead
 import math
-import sys
 import time
 
 
@@ -198,7 +197,7 @@ def _login_required(error):
 
 def _initialize_ee(ee, project, http_transport, progress):
     def initialize():
-        with redirect_stdout(sys.stderr):
+        with redirect_stdout(None), redirect_stderr(None):
             ee.Initialize(project=project, http_transport=http_transport)
 
     try:
@@ -216,7 +215,7 @@ def _initialize_ee(ee, project, http_transport, progress):
 
     progress("gee_auth", 12)
     try:
-        with redirect_stdout(sys.stderr):
+        with redirect_stdout(None), redirect_stderr(None):
             ee.Authenticate(auth_mode="localhost")
     except Exception as error:
         raise GeeError("gee_auth_failed", "GEE 登录未完成，请完成浏览器授权后重试。") from error
@@ -244,7 +243,7 @@ def _download_window(ee, request, spec, transform, row, col, height, width):
             if kind == "transient" and attempt < MAX_ATTEMPTS:
                 time.sleep(2 ** (attempt - 1))
                 continue
-            detail = str(error) if isinstance(error, ee.EEException) and kind == "other" else type(error).__name__
+            detail = type(error).__name__
             raise GeeError("gee_download_failed",
                            f"窗口行 {row}、列 {col} 下载失败（尝试 {attempt} 次）：{detail}") from error
         try:
@@ -274,7 +273,7 @@ def fetch_spectral_cube(grid, project, year, config, *, progress):
     try:
         image = _prepare_image(ee, grid.spec, year, config)
     except ee.EEException as error:
-        raise GeeError("gee_composite_failed", f"无法构建 GEE 光谱合成：{error}") from error
+        raise GeeError("gee_composite_failed", "无法构建 GEE 光谱合成，请检查年份及区域。") from error
 
     spec = grid.spec
     cube = np.full((len(SPECTRAL_BANDS), *spec.shape), np.nan, dtype=np.float32)

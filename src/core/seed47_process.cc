@@ -305,7 +305,11 @@ void Seed47Process::ReadStdout() {
 }
 
 void Seed47Process::ReadStderr() {
-    stderr_tail_ = (stderr_tail_ + process_.readAllStandardError()).right(kStderrTailSize);
+    const QByteArray bytes = process_.readAllStandardError();
+    // GEE libraries can print OAuth URLs and credentials. Only expose structured failure codes.
+    if (request_.value("operation").toString() != "sample_gee") {
+        stderr_tail_ = (stderr_tail_ + bytes).right(kStderrTailSize);
+    }
 }
 
 void Seed47Process::ReadProgressLine(const QByteArray& line) {
@@ -390,6 +394,12 @@ void Seed47Process::HandleExit(int exit_code, QProcess::ExitStatus exit_status) 
     } else if (exit_status != QProcess::NormalExit) {
         Complete(Outcome::Failed, tr("评估程序异常退出。"));
     } else if (exit_code != 0) {
+        if (request_.value("operation").toString() == "sample_gee") {
+            Complete(Outcome::Failed, failure_hint_.isEmpty()
+                ? tr("在线评估未完成，请检查运行环境和网络后重试（退出码 %1）。").arg(exit_code)
+                : failure_hint_);
+            return;
+        }
         Complete(Outcome::Failed, failure_hint_.isEmpty()
             ? tr("评估未完成，请查看运行日志（退出码 %1）。").arg(exit_code)
             : failure_hint_ + tr("详情见运行日志。"));

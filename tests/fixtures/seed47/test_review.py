@@ -378,9 +378,15 @@ class ReviewPackageTests(unittest.TestCase):
             self.assertEqual(_raw_text(cell), "")
             self.assertEqual(cell.attrib.get("s"), "3")
 
-        # A protected sheet blocks sorting when locked cells are in the range.
-        # Keep the table sortable and make A:D read-only with rejecting validation.
-        self.assertIsNone(root.find(_q("sheetProtection")))
+        for label in review.GROUPS.values():
+            sheet = _root(parts, label)
+            protection = sheet.find(_q("sheetProtection"))
+            self.assertEqual(protection.get("sheet"), "1")
+            self.assertEqual(protection.get("autoFilter"), "0")
+            self.assertNotIn("password", protection.attrib)
+            for col in "ABCD":
+                xf = cell_xf(sheet, 2, col)
+                self.assertEqual(xf.find(_q("protection")).get("locked"), "1")
         validations = root.find(_q("dataValidations")).findall(_q("dataValidation"))
         custom = [item for item in validations if item.attrib.get("type") == "custom"]
         self.assertEqual(len(custom), 1)
@@ -487,6 +493,35 @@ class ReviewPackageTests(unittest.TestCase):
                             next(point["product_code"] for point in self.result["points"]
                                  if point["point_id"] == point_id)
                             for point_id in expected))
+
+    def test_import_rejects_changes_after_unprotecting(self):
+        for column, text, issue in (("A", "unknown", "unknown_point"),
+                                    ("B", "已修改", "modified_original"),
+                                    ("C", "999", "modified_original"),
+                                    ("D", "已修改", "modified_original"),
+                                    ("H", "wrong-job", "wrong_job"),
+                                    ("I", "wrong-group", "wrong_group"),
+                                    ("J", "999", "modified_original")):
+            with self.subTest(column=column):
+                parts = _xlsx_parts(self.export()["interpretation.xlsx"])
+                root = _root(parts, "高风险")
+                root.remove(root.find(_q("sheetProtection")))
+                _set_string(root, 2, column, text)
+                _store_root(parts, "高风险", root)
+                output = review.read_interpretation(BytesIO(_xlsx_blob(parts)), self.result, self.plan, LEGEND)
+                self.assertTrue(any(item["sheet"] == "高风险" and item["row"] == 2
+                                    and item["code"] == issue for item in output["issues"]))
+
+    def test_import_requires_identity_headers(self):
+        for field in ("job_id", "review_group", "产品编码", "产品地类", "必须解译"):
+            with self.subTest(field=field):
+                parts = _xlsx_parts(self.export()["interpretation.xlsx"])
+                root = _root(parts, "低风险")
+                _set_string(root, 1, _column_for(root, field), "")
+                _store_root(parts, "低风险", root)
+                output = review.read_interpretation(BytesIO(_xlsx_blob(parts)), self.result, self.plan, LEGEND)
+                self.assertEqual(output["issues"][0]["code"], "invalid_header")
+                self.assertIn(field, output["issues"][0]["message"])
 
     def test_missing_required_and_invalid_names_report_sheet_row_and_point(self):
         parts = _xlsx_parts(self.export()["interpretation.xlsx"])

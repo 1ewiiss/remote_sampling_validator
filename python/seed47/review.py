@@ -288,6 +288,7 @@ class _Sheet:
     hidden_columns: frozenset = frozenset()
     validations: tuple = ()
     readonly_ranges: tuple = ()
+    protected: bool = False
     hidden: bool = False
 
 
@@ -392,6 +393,9 @@ def _sheet(spec):
                 cell.set("t", "inlineStr")
                 text = ET.SubElement(ET.SubElement(cell, "is"), "t", {"xml:space": "preserve"})
                 text.text = _escape_text(str(value))
+    if spec.protected:
+        # Keep the existing filter usable. Unprotect without a password for full-row sorting.
+        ET.SubElement(root, "sheetProtection", sheet="1", autoFilter="0")
     if spec.filter_header:
         column_count = max(max((len(row) for row in spec.rows), default=0), len(spec.widths))
         ET.SubElement(root, "autoFilter",
@@ -408,11 +412,7 @@ def _sheet(spec):
                 sqref=sqref,
             )
             ET.SubElement(validation, "formula1").text = formula
-        # Do not enable sheetProtection here: Excel refuses to sort any range
-        # containing locked cells on a protected sheet.  A rejecting validation
-        # keeps the generated first four columns read-only while leaving the
-        # table sortable and filterable; the locked XF styles remain as a visual
-        # cue for consumers that inspect cell protection metadata.
+        # Retain input validation even if the user unprotects the sheet for sorting.
         for sqref in spec.readonly_ranges:
             validation = ET.SubElement(
                 validations, "dataValidation", type="custom", allowBlank="0",
@@ -486,7 +486,8 @@ def _instructions(result, year, legend, plan):
         ("解译地类（下拉选择）", "请在黄色输入列从下拉列表选择地类名称。必填点不能留空；选填点留空按未解译处理，不按编码 0 或正确分类处理。请勿填写整数编码、公式或图例之外的名称。"),
         ("产品地类", "由本次图例按产品编码自动匹配，仅作参考，不会预填到解译列。"),
         ("影像日期、备注", "可按需填写影像日期、判读依据及备注。"),
-        ("任务与点号", "样点 ID 和隐藏的 job_id 用于对应任务与样点。可按“必须解译”筛选、排序后导入，导入时按样点 ID 逐一回填。"),
+        ("任务与点号", "样点 ID 和隐藏的 job_id 用于对应任务与样点。可按“必须解译”筛选，导入时按样点 ID 逐一回填。"),
+        ("整行排序", "如需排序，先在“审阅”中取消工作表保护（无需密码），再使用表头筛选箭头对整张表排序，保留隐藏列。请勿单独排序某一列。"),
         ("隐藏列", "job_id、review_group、rank、row、col、layer、risk、risk_group、longitude、latitude 为技术字段，默认隐藏，请勿修改。"),
         ("图例", "“图例”工作表列出本次任务的完整地类名称（去首尾空白），供下拉选择与按名称反查编码。"),
         ("地类编码", "类别名称"),
@@ -552,7 +553,7 @@ def write_package(path: Path, result, year, legend, plan):
             sheets.append(_Sheet(
                 label, rows, _ROW_WIDTHS, True, data_styles=columns, header_style=_STYLE_HEADER,
                 hidden_columns=frozenset(range(len(VISIBLE_COLUMNS), len(header))),
-                validations=validations,
+                validations=validations, protected=True,
                 readonly_ranges=((f"A2:D{len(points) + 1}",) if points else ()),
             ))
         sheets.append(_Sheet(INSTRUCTIONS_SHEET, _instructions(result, year, legend, plan), (28, 115)))
@@ -742,6 +743,17 @@ def _check_workbook_identity(archive, sheets, strings, result):
     return issues
 
 
+def _matches_original(cell, value):
+    if isinstance(value, str):
+        return cell.kind == "str" and cell.text == value
+    if cell.kind not in ("n", "str"):
+        return False
+    try:
+        return Decimal(cell.text) == value
+    except InvalidOperation:
+        return False
+
+
 def _group_refill(archive, path, sheet, group, points, job_id, legend_maps, strings, dates, epoch1904, located, accepted):
     by_code, by_name = legend_maps
     aliases = {
@@ -749,10 +761,13 @@ def _group_refill(archive, path, sheet, group, points, job_id, legend_maps, stri
         "reference": ("解译地类（下拉选择）", "reference_code"),
         "job_id": ("job_id",),
         "review_group": ("review_group",),
+        "required_text": ("必须解译",),
+        "product_code": ("产品编码", "product_code"),
+        "product_name": ("产品地类",),
+        "rank": ("rank",), "row": ("row",), "col": ("col",), "layer": ("layer",),
         "image_date": ("影像日期", "image_date"),
         "notes": ("备注", "notes"),
     }
-    fields = ("job_id", "point_id", "review_group", "reference", "image_date", "notes")
     rows = _sheet_rows(archive, path)
     number, cells = next(rows, (0, {}))
     header = {}
@@ -767,14 +782,17 @@ def _group_refill(archive, path, sheet, group, points, job_id, legend_maps, stri
         header[field] = column
         if field == "reference":
             reference_is_name = name == "解译地类（下拉选择）"
-    missing = [aliases[field][0] for field in ("point_id", "reference") if field not in header]
+    required = ["job_id", "point_id", "review_group", "reference"]
+    if reference_is_name or "required_text" in header or "product_name" in header:
+        required.extend(("required_text", "product_code", "product_name", "rank", "row", "col", "layer"))
+    missing = [aliases[field][0] for field in required if field not in header]
     if number != 1 or missing:
         absent = missing or [aliases["point_id"][0], aliases["reference"][0]]
         return [_issue(sheet, 1, "", "invalid_header", f"缺少解译列：{', '.join(absent)}")]
 
     issues = []
     for number, cells in rows:
-        row = {name: _read_cell(cells.get(header.get(name)), strings) for name in fields}
+        row = {name: _read_cell(cells.get(header.get(name)), strings) for name in aliases}
         if not any(cell.kind in ("formula", "e") or cell.text.strip() for cell in row.values()):
             continue
         point_id = row["point_id"].text
@@ -784,15 +802,27 @@ def _group_refill(archive, path, sheet, group, points, job_id, legend_maps, stri
             continue
         if point_id:
             located.add(point_id)
-        if "job_id" in header and (row["job_id"].kind != "str" or row["job_id"].text != job_id):
+        if row["job_id"].kind != "str" or row["job_id"].text != job_id:
             issues.append(_issue(sheet, number, point_id, "wrong_job", "任务 ID 与当前任务不一致"))
             continue
         if point is None or row["point_id"].kind != "str":
             issues.append(_issue(sheet, number, point_id, "unknown_point", "点号为空或不在当前抽样结果中"))
             continue
-        if point["review_group"] != group or (
-                "review_group" in header and row["review_group"].text != group):
+        if point["review_group"] != group or row["review_group"].text != group:
             issues.append(_issue(sheet, number, point_id, "wrong_group", "工作表或解译组与已保存的核验计划不一致"))
+            continue
+        # Compare by point ID, never by worksheet position. Legacy exports may omit
+        # the descriptive fields, but must still carry the task and review group.
+        expected = {
+            "required_text": "是" if point["required"] else "否",
+            "product_name": by_code[point["product_code"]],
+            **{key: point[key] for key in ("product_code", "rank", "row", "col", "layer")},
+        }
+        changed = [aliases[key][0] for key, value in expected.items()
+                   if key in header and not _matches_original(row[key], value)]
+        if changed:
+            issues.append(_issue(sheet, number, point_id, "modified_original",
+                                 f"只读字段与原样点不一致：{'、'.join(changed)}"))
             continue
         try:
             if reference_is_name:
@@ -822,7 +852,8 @@ def read_interpretation(path: Path, result, plan, legend):
     plan = make_plan(result, plan["parameters"], plan)
     by_code, by_name = _legend_maps(legend)
     legend_maps = (by_code, by_name)
-    points = {point["point_id"]: point for point in plan["points"]}
+    samples = {point["point_id"]: point for point in result["points"]}
+    points = {point["point_id"]: {**samples[point["point_id"]], **point} for point in plan["points"]}
     located = set()
     accepted = {}
     try:

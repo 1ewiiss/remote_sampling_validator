@@ -865,10 +865,10 @@ public:
         }
         bool ok = false;
         const double low_fraction = form.value("low_ratio").toString().toDouble(&ok);
-        low_ratio_->setValue(ok ? low_fraction * 100.0 : 0.0);
+        low_ratio_->setValue(ok ? low_fraction * 100.0 : 1.0);
         ok = false;
         const double medium_fraction = form.value("medium_ratio").toString().toDouble(&ok);
-        medium_ratio_->setValue(ok ? medium_fraction * 100.0 : 0.0);
+        medium_ratio_->setValue(ok ? medium_fraction * 100.0 : 10.0);
         mode_->setCurrentIndex(mode_->findData(form.value("review_mode").toString()));
         if (mode_->currentIndex() < 0) {
             mode_->setCurrentIndex(mode_->findData("random"));
@@ -1622,6 +1622,7 @@ private:
             SetStatus(tr("无法确定本次运行目录，样点未保存。"), UiTheme::FeedbackState::kError);
             return;
         }
+        // Only a validated new sample may supersede an earlier retryable sample.
         state_.insert("pending", QJsonObject{
             {"result", result},
             {"run_id", result.value("run_id")},
@@ -1640,7 +1641,7 @@ private:
         SetStatus(tr("评估样点已生成，正在自动生成解译包…"), UiTheme::FeedbackState::kNone);
         progress_->setValue(92);
         RefreshButtons();
-        QTimer::singleShot(0, this, [this] { StartPackaging(true); });
+        StartPackaging(true);
     }
 
     static QLineEdit* AddField(QFormLayout* form, const QString& label, const char* object_name) {
@@ -1827,7 +1828,7 @@ private:
         const auto review = state_.value("review").toObject();
         QStringList replaced;
         if (sampling && state_.contains("published_result")) replaced << tr("评估样点");
-        if (sampling && state_.contains("pending")) replaced << tr("待打包样点");
+        if (sampling && state_.contains("pending")) replaced << tr("待打包样点（新样点通过校验后替换）");
         if (review.contains("plan")) replaced << tr("核验名单");
         if (review.contains("interpretation")) replaced << tr("解译结果");
         if (state_.value("report").toObject().value("status") == QJsonValue("generated")) replaced << tr("精度报告状态");
@@ -1913,7 +1914,8 @@ private:
             }
             return false;
         }
-        const QFileInfo model_dir(model_dir_->text().trimmed());
+        // The hidden form fields describe the previous run until a new package is published.
+        const QFileInfo model_dir(DefaultModelDirectory());
         if (!model_dir.isDir()
             || !QFileInfo(QDir(model_dir.absoluteFilePath()).filePath("manifest.json")).isFile()) {
             if (!comparing_) {
@@ -1941,15 +1943,6 @@ private:
             return false;
         }
 
-        bool seed_ok = false;
-        const qint64 seed = seed_->text().trimmed().toLongLong(&seed_ok);
-        if (!seed_ok || seed < 0 || seed > kMaxSeed47JsonInteger) {
-            if (!comparing_) {
-                SetStatus(tr("固定评估参数无效，请重新打开工程或新建任务。"),
-                    UiTheme::FeedbackState::kError);
-            }
-            return false;
-        }
         bool budget_ok = false;
         const int budget = budget_->text().trimmed().toInt(&budget_ok);
         if (!budget_ok || budget < 1 || budget > kMaxSeed47Budget) {
@@ -1964,7 +1957,7 @@ private:
                 .arg(class_counts_.size()));
         }
 
-        if (include_review && !ReadReviewParameters(request)) {
+        if (include_review && !ReadReviewParameters(request, true)) {
             return false;
         }
         request->insert("protocol_version", 1);
@@ -1975,13 +1968,13 @@ private:
         request->insert("year", year);
         request->insert("legend_codes", codes);
         request->insert("legend", legend);
-        request->insert("seed", QJsonValue(seed));
+        request->insert("seed", kFixedSeed47Seed);
         request->insert("budget", budget);
         request->insert("gee_project", gee_project);
         return true;
     }
 
-    bool ReadReviewParameters(QJsonObject* parameters) {
+    bool ReadReviewParameters(QJsonObject* parameters, bool new_sampling = false) {
         double t_low = 0.0;
         double t_review = 0.0;
         if (!ParseRatio(low_, &t_low)) {
@@ -1990,7 +1983,7 @@ private:
         if (!ParseRatio(review_, &t_review) || t_low >= t_review) {
             return Invalid(review_, tr("中风险上限须大于低风险上限，且不大于 1。"));
         }
-        const QString review_mode = mode_->currentData().toString();
+        const QString review_mode = new_sampling ? QStringLiteral("random") : mode_->currentData().toString();
         if (review_mode != "full" && review_mode != "random") {
             return Invalid(mode_, tr("核验方式无效。"));
         }
@@ -2041,6 +2034,9 @@ private:
             summary += tr("\n已回填 %1/%2 点（%3）").arg(interpretation.value("labelled").toInt())
                 .arg(plan.value("points").toArray().size())
                 .arg(interpretation.value("mode").toString() == "full" ? tr("全量核验") : tr("分层随机核验名单"));
+        }
+        if (plan.value("parameters").toObject().value("review_mode").toString() == "full") {
+            summary += tr("\n当前名单为全量核验。界面上的核验比例仅用于重新抽样。");
         }
         review_summary_->setText(summary);
         review_summary_->show();
@@ -2397,6 +2393,12 @@ private:
             return;
         }
         if (job.publish_pending) {
+            // Keep the original form usable on failure, including when retrying an older package.
+            const QSignalBlocker block_seed(seed_), block_model(model_dir_), block_spectral(spectral_);
+            seed_->setText(QString::number(static_cast<qint64>(job.sampling_request.value("seed").toDouble())));
+            model_dir_->setText(job.sampling_request.value("model_dir").toString());
+            spectral_->setText(job.sampling_request.value("spectral_tiff").toString());
+            mode_->setCurrentIndex(mode_->findData(job.parameters.value("review_mode").toString()));
             state_.insert("published_result", published);
             state_.insert("review", QJsonObject{{"status", "exported"}, {"plan", plan},
                 {"last_export_path", job.path}, {"exported_at", NowUtc()}});
@@ -2591,9 +2593,6 @@ private:
             owns_run_ = false;
             FinishRun("failed", error);
             SetStatus(error, UiTheme::FeedbackState::kError);
-        } else if (state_.contains("pending")) {
-            state_.remove("pending");
-            NotifyChanged();
         }
         RefreshButtons();
     }

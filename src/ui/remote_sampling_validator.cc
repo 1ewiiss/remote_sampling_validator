@@ -143,7 +143,7 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 	tools_menu->setToolTipsVisible(true);
 	auto* run_seed47 = tools_menu->addAction(tr("运行评估请求（JSON）…"));
 	run_seed47->setObjectName("action_run_seed47");
-	run_seed47->setToolTip(tr("高级工具：选择 JSON 文件进行本地抽样或模型检查。联网获取光谱需单独调用 Python worker 的 sample_gee 操作。"));
+	run_seed47->setToolTip(tr("高级工具：选择 JSON 文件运行评估请求。使用 GEE 取数的请求需要联网及项目授权。"));
 	run_seed47->setStatusTip(run_seed47->toolTip());
 	auto* cancel_seed47 = tools_menu->addAction(tr("取消评估请求"));
 	cancel_seed47->setObjectName("action_cancel_seed47");

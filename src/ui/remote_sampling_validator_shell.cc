@@ -253,7 +253,7 @@ void RemoteSamplingValidator::RefreshTaskHomePage() {
 
 	if (!classification_ready) {
 		task_home_next_step_label_->setText(
-			tr("样本精度评估请先添加分类图。有分类图和本地光谱影像时，按 Ctrl+7 进入土地覆盖精度评估。"));
+			tr("土地覆盖精度评估请先选择分类图，填写年份和 GEE 项目 ID。"));
 		task_home_primary_button_->setText(
 			tr("添加分类图"));
 		return;
@@ -578,7 +578,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 	seed47_map->setObjectName("seed47_map_canvas");
 	seed47_map->setAccessibleName(tr("土地覆盖精度评估地图"));
 	seed47_map->setAccessibleDescription(
-		tr("在右侧选择土地覆盖分类图和光谱影像，点击“生成评估样点”后在此查看样点。"));
+		tr("在右侧选择分类图，填写年份、GEE 项目 ID 和图例，点击“生成评估样点”后在此查看样点。"));
 	map_stack->addWidget(seed47_map);
 	map_canvas_->setAccessibleName(tr("地图工作区"));
 	map_canvas_->SetSampleSelectedCallback(
@@ -705,7 +705,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		tr("填写真实类别和质量信息"),
 		tr("用已确认样本生成报告"),
 		tr("批量处理多个文件"),
-		tr("分类图与光谱影像抽样（Ctrl+7）"),
+		tr("选择分类图，使用 GEE 获取光谱并抽样"),
 	};
 
 	for (int index = 0;
@@ -1040,7 +1040,7 @@ void RemoteSamplingValidator::CreateCentralArea() {
 		tr("样本确认：填写真实类别和质量信息"),
 		tr("样本精度评估：根据已确认的样本计算精度并导出报告"),
 		tr("批处理：添加多个输入文件并按配置批量处理"),
-		tr("土地覆盖精度评估：用分类图和光谱影像生成样点，导入解译结果后计算面积加权精度"),
+		tr("土地覆盖精度评估：使用 GEE 获取光谱并生成样点，导入解译结果后计算面积加权精度"),
 	};
 
 	int shortcut_index = 0;

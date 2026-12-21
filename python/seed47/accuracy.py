@@ -170,7 +170,7 @@ def _report_tables(result, plan, legend, published_run, workbook_path, stats):
         ("网格宽度（像元）", grid["width"]),
         ("网格高度（像元）", grid["height"]),
         ("评估范围（xmin, ymin, xmax, ymax）", ", ".join(map(str, grid["bounds"]))),
-        ("评估方法", "Seed 47 使用冻结的 B 模型估计误分类风险，采用 PPO 策略抽样，按面积加权计算精度。"),
+        ("评估方法", "使用冻结的 B 模型估计误分类风险，采用 PPO 策略抽样，按面积加权计算精度。"),
         ("B 模型标识", models["b_model_id"]),
         ("PPO 训练回合", checkpoint["training_episodes"]),
         ("PPO 权重 SHA-256", checkpoint["sha256"]),

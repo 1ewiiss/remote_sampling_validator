@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import sys
 import unittest
 
 from python.seed47 import gee
@@ -16,12 +17,14 @@ class FakeEE:
 
     def Initialize(self, **options):
         self.initialize_calls.append(options)
+        print("mock initialization token", file=sys.stderr)
         if self.errors:
             raise self.errors.pop(0)
 
     def Authenticate(self, **options):
         self.authenticate_calls += 1
         print("visit the authorization page")
+        print("mock authorization URL", file=sys.stderr)
         if self.authenticate_error is not None:
             raise self.authenticate_error
 
@@ -38,13 +41,14 @@ class GeeAuthenticationTests(unittest.TestCase):
         progress = []
         stdout = StringIO()
 
-        with redirect_stdout(stdout), redirect_stderr(StringIO()):
+        with redirect_stdout(stdout), redirect_stderr(StringIO()) as stderr:
             gee._initialize_ee(fake, "demo-project", object(), lambda stage, percent: progress.append(stage))
 
         self.assertEqual(len(fake.initialize_calls), 2)
         self.assertEqual(fake.authenticate_calls, 1)
         self.assertIn("gee_auth", progress)
         self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_project_permission_error_does_not_start_login(self):
         fake = FakeEE([ForbiddenError("caller does not have permission")])
