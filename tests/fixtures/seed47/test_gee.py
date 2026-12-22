@@ -46,7 +46,7 @@ class GeeAuthenticationTests(unittest.TestCase):
 
         self.assertEqual(len(fake.initialize_calls), 2)
         self.assertEqual(fake.authenticate_calls, 1)
-        self.assertIn("gee_auth", progress)
+        self.assertEqual(progress, ["gee_auth", "gee_initialize"])
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
 

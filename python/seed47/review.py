@@ -90,7 +90,7 @@ def _ratio(value):
     return type(value) in (int, float) and 0 <= value <= 1
 
 
-def _legend_maps(legend):
+def _legend_maps(legend, *, require_unique_names=True):
     """Return code->name and trimmed-name->code maps for the task legend."""
     if not isinstance(legend, list):
         raise ValueError("图例须为本次任务图例的列表。")
@@ -107,7 +107,7 @@ def _legend_maps(legend):
         name = name.strip()
         if not name:
             raise ValueError(f"图例第 {index} 项的地类名称不能为空。")
-        if name in by_name:
+        if require_unique_names and name in by_name:
             raise ValueError(f"图例中的地类名称去空格后须唯一，重复名称：{name}")
         if code in by_code:
             raise ValueError(f"图例中的地类编码须唯一，重复编码：{code}")
@@ -754,45 +754,42 @@ def _matches_original(cell, value):
         return False
 
 
-def _group_refill(archive, path, sheet, group, points, job_id, legend_maps, strings, dates, epoch1904, located, accepted):
-    by_code, by_name = legend_maps
-    aliases = {
-        "point_id": ("样点 ID", "point_id"),
-        "reference": ("解译地类（下拉选择）", "reference_code"),
-        "job_id": ("job_id",),
-        "review_group": ("review_group",),
-        "required_text": ("必须解译",),
-        "product_code": ("产品编码", "product_code"),
-        "product_name": ("产品地类",),
-        "rank": ("rank",), "row": ("row",), "col": ("col",), "layer": ("layer",),
-        "image_date": ("影像日期", "image_date"),
-        "notes": ("备注", "notes"),
-    }
-    rows = _sheet_rows(archive, path)
+def _review_header(rows, strings, by_name):
     number, cells = next(rows, (0, {}))
+    if by_name:
+        columns = {label: key for key, label in VISIBLE_COLUMNS + HIDDEN_COLUMNS}
+        required = list(columns)
+    else:
+        # Older code-based workbooks can omit descriptive columns.
+        columns = {key: key for key in POINT_COLUMNS}
+        required = ["job_id", "point_id", "review_group", "reference_code"]
     header = {}
-    reference_is_name = False
+    seen = set()
     for column, element in cells.items():
-        name = _read_cell(element, strings).text
-        field = next((key for key, labels in aliases.items() if name in labels), None)
-        if field is None:
+        label = _read_cell(element, strings).text
+        if label not in columns:
+            if label in POINT_COLUMNS or any(label == title for _, title in VISIBLE_COLUMNS):
+                return {}, f"不能混用新版中文列和旧版英文列：{label}"
             continue
-        if field in header:
-            return [_issue(sheet, number, "", "invalid_header", f"列名重复：{name}")]
-        header[field] = column
-        if field == "reference":
-            reference_is_name = name == "解译地类（下拉选择）"
-    required = ["job_id", "point_id", "review_group", "reference"]
-    if reference_is_name or "required_text" in header or "product_name" in header:
-        required.extend(("required_text", "product_code", "product_name", "rank", "row", "col", "layer"))
-    missing = [aliases[field][0] for field in required if field not in header]
+        if label in seen:
+            return {}, f"列名重复：{label}"
+        seen.add(label)
+        key = columns[label]
+        header["reference" if key in ("interpretation", "reference_code") else key] = column
+    missing = [label for label in required if label not in seen]
     if number != 1 or missing:
-        absent = missing or [aliases["point_id"][0], aliases["reference"][0]]
-        return [_issue(sheet, 1, "", "invalid_header", f"缺少解译列：{', '.join(absent)}")]
+        return {}, f"缺少解译列：{', '.join(missing or required)}"
+    return header, ""
+
+
+def _group_refill(rows, header, sheet, group, points, job_id, legend_maps, strings, dates, epoch1904,
+                  located, accepted, reference_is_name):
+    by_code, by_name = legend_maps
+    labels = dict(VISIBLE_COLUMNS + HIDDEN_COLUMNS)
 
     issues = []
     for number, cells in rows:
-        row = {name: _read_cell(cells.get(header.get(name)), strings) for name in aliases}
+        row = {name: _read_cell(cells.get(column), strings) for name, column in header.items()}
         if not any(cell.kind in ("formula", "e") or cell.text.strip() for cell in row.values()):
             continue
         point_id = row["point_id"].text
@@ -818,7 +815,7 @@ def _group_refill(archive, path, sheet, group, points, job_id, legend_maps, stri
             "product_name": by_code[point["product_code"]],
             **{key: point[key] for key in ("product_code", "rank", "row", "col", "layer")},
         }
-        changed = [aliases[key][0] for key, value in expected.items()
+        changed = [labels[key] for key, value in expected.items()
                    if key in header and not _matches_original(row[key], value)]
         if changed:
             issues.append(_issue(sheet, number, point_id, "modified_original",
@@ -836,7 +833,7 @@ def _group_refill(archive, path, sheet, group, points, job_id, legend_maps, stri
             issues.append(_issue(sheet, number, point_id, "missing_required", "必填点缺少参考地类（解译地类不能留空）"))
             continue
         try:
-            annotations = {field: _annotation(row[field], field, dates, epoch1904)
+            annotations = {field: _annotation(row.get(field, _EMPTY_CELL), field, dates, epoch1904)
                            for field in ("image_date", "notes")}
         except ValueError as error:
             issues.append(_issue(sheet, number, point_id, "invalid_annotation", str(error)))
@@ -850,8 +847,6 @@ def read_interpretation(path: Path, result, plan, legend):
     if plan.get("sample_run_id") != result["run_id"]:
         raise ValueError("核验计划与当前已发布抽样不一致")
     plan = make_plan(result, plan["parameters"], plan)
-    by_code, by_name = _legend_maps(legend)
-    legend_maps = (by_code, by_name)
     samples = {point["point_id"]: point for point in result["points"]}
     points = {point["point_id"]: {**samples[point["point_id"]], **point} for point in plan["points"]}
     located = set()
@@ -860,12 +855,25 @@ def read_interpretation(path: Path, result, plan, legend):
         with ZipFile(path) as archive:
             sheets, strings, dates, epoch1904 = _workbook_parts(archive)
             issues = _check_workbook_identity(archive, sheets, strings, result)
+            # Detect the layout once for the entire workbook before interpreting any cell.
+            groups = []
+            by_name = LEGEND_SHEET in sheets
             for group, sheet in GROUPS.items():
                 if sheet not in sheets:
                     issues.append(_issue(sheet, 1, "", "missing_sheet", "找不到原解译工作表"))
                     continue
-                issues.extend(_group_refill(archive, sheets[sheet], sheet, group, points, result["job_id"],
-                                            legend_maps, strings, dates, epoch1904, located, accepted))
+                rows = _sheet_rows(archive, sheets[sheet])
+                header, error = _review_header(rows, strings, by_name)
+                if error:
+                    issues.append(_issue(sheet, 1, "", "invalid_header", error))
+                else:
+                    groups.append((group, sheet, rows, header))
+            if issues:
+                return {"issues": issues}
+            legend_maps = _legend_maps(legend, require_unique_names=by_name)
+            for group, sheet, rows, header in groups:
+                issues.extend(_group_refill(rows, header, sheet, group, points, result["job_id"],
+                                            legend_maps, strings, dates, epoch1904, located, accepted, by_name))
     except (BadZipFile, ET.ParseError, KeyError, ValueError, RuntimeError) as error:
         raise ValueError(f"无法读取 Excel 解译工作簿：{error}") from error
 

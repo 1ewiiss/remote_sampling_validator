@@ -571,6 +571,28 @@ class ReviewPackageTests(unittest.TestCase):
         self.assertEqual(numeric["row"], rows_before["high"])
         self.assertIn("1", numeric["message"])
 
+    def test_rejects_mixed_headers_even_when_class_names_are_codes(self):
+        legend = [dict(entry, name=str(5 - entry["code"])) for entry in LEGEND]
+        for column, label in (("E", "reference_code"), ("A", "point_id"), ("C", "product_code")):
+            with self.subTest(column=column):
+                parts = _xlsx_parts(self.export(legend=legend)["interpretation.xlsx"])
+                root = _root(parts, "中风险")
+                _set_string(root, 1, column, label)
+                _store_root(parts, "中风险", root)
+                output = review.read_interpretation(BytesIO(_xlsx_blob(parts)), self.result, self.plan, legend)
+                self.assertNotIn("interpretation", output)
+                self.assertEqual(output["issues"][0]["code"], "invalid_header")
+                self.assertEqual(output["issues"][0]["sheet"], "中风险")
+
+    def test_rejects_chinese_sheet_without_legend_sheet(self):
+        parts = _xlsx_parts(self.export()["interpretation.xlsx"])
+        workbook = ET.fromstring(parts["xl/workbook.xml"])
+        sheets = workbook.find(_q("sheets"))
+        sheets.remove(next(sheet for sheet in sheets if sheet.get("name") == "图例"))
+        parts["xl/workbook.xml"] = ET.tostring(workbook)
+        output = review.read_interpretation(BytesIO(_xlsx_blob(parts)), self.result, self.plan, LEGEND)
+        self.assertEqual(output["issues"][0]["code"], "invalid_header")
+
     def test_legacy_english_reference_code_workbook_still_imports(self):
         by_code, _ = review._legend_maps(LEGEND)
         codes = list(by_code)
@@ -601,6 +623,8 @@ class ReviewPackageTests(unittest.TestCase):
         workbook.write_bytes(review._workbook(sheets))
         output = review.read_interpretation(workbook, self.result, self.plan, LEGEND)
         self.assertEqual(output["issues"], [])
+        duplicate = [dict(entry, name="同名地类") for entry in LEGEND]
+        self.assertEqual(review.read_interpretation(workbook, self.result, self.plan, duplicate), output)
         interpretation = output["interpretation"]
         self.assertEqual(interpretation["labelled"], len(self.required_ids))
         for record in interpretation["records"]:

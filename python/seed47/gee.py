@@ -219,6 +219,7 @@ def _initialize_ee(ee, project, http_transport, progress):
             ee.Authenticate(auth_mode="localhost")
     except Exception as error:
         raise GeeError("gee_auth_failed", "GEE 登录未完成，请完成浏览器授权后重试。") from error
+    progress("gee_initialize", 13)
     try:
         initialize()
     except Exception as error:

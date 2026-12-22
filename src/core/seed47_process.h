@@ -51,6 +51,7 @@ private:
 
     QProcess process_;
     QTimer stop_timer_;
+    QTimer auth_timer_;
     QJsonObject request_;
     QString result_path_;
     QByteArray stdout_buffer_;

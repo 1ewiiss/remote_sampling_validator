@@ -866,7 +866,8 @@ namespace sampling {
         return result;
     }
 
-    OperationResult RasterReader::CollectClassCounts(QMap<int, qint64>* class_counts) const {
+    OperationResult RasterReader::CollectClassCounts(QMap<int, qint64>* class_counts,
+        int max_classes, const std::atomic_bool* cancelled) const {
         if (class_counts == nullptr) {
             return OperationResult::Fail("Class count output is null");
         }
@@ -878,6 +879,9 @@ namespace sampling {
         QMap<int, qint64> next_counts;
         for (int row = 0; row < info_.height; ++row) {
             for (int column = 0; column < info_.width;) {
+                if (cancelled && cancelled->load()) {
+                    return OperationResult::Fail(QStringLiteral("已取消分类图扫描。"));
+                }
                 const int count = std::min(kChunkPixels, info_.width - column);
                 std::vector<int> labels;
                 std::vector<std::uint8_t> is_no_data;
@@ -889,6 +893,10 @@ namespace sampling {
                 for (int index = 0; index < count; ++index) {
                     if (is_no_data[static_cast<std::size_t>(index)] == 0) {
                         ++next_counts[labels[static_cast<std::size_t>(index)]];
+                        if (max_classes > 0 && next_counts.size() > max_classes) {
+                            return OperationResult::Fail(QStringLiteral(
+                                "有效地类数超过 %1，无法在目标样点上限内覆盖全部地类。请确认选择了分类栅格。").arg(max_classes));
+                        }
                     }
                 }
                 column += count;

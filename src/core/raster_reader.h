@@ -2,6 +2,7 @@
 #define SRC_CORE_RASTER_READER_H_
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -142,7 +143,8 @@ public:
      * value reads. @p class_counts is replaced only when the scan succeeds;
      * on failure its previous value is left untouched.
      */
-    OperationResult CollectClassCounts(QMap<int, qint64>* class_counts) const;
+    OperationResult CollectClassCounts(QMap<int, qint64>* class_counts,
+        int max_classes = 0, const std::atomic_bool* cancelled = nullptr) const;
     /**
      * @brief Returns the embedded color table as an exact code-to-color map.
      *

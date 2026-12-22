@@ -185,6 +185,14 @@ Seed47Process::Seed47Process(QObject* parent) : QObject(parent) {
     process_.setProcessChannelMode(QProcess::SeparateChannels);
     stop_timer_.setSingleShot(true);
     connect(&stop_timer_, &QTimer::timeout, &process_, &QProcess::kill);
+    auth_timer_.setSingleShot(true);
+    auth_timer_.setTimerType(Qt::PreciseTimer);
+    auth_timer_.setInterval(5 * 60 * 1000);
+    connect(&auth_timer_, &QTimer::timeout, this, [this] {
+        if (!active_ || cancel_requested_ || !failure_.isEmpty()) return;
+        failure_ = tr("GEE 登录授权等待已超过 5 分钟。请检查默认浏览器，再点击“生成评估样点”重试。");
+        RequestStop();
+    });
     connect(&process_, &QProcess::readyReadStandardOutput, this, &Seed47Process::ReadStdout);
     connect(&process_, &QProcess::readyReadStandardError, this, &Seed47Process::ReadStderr);
     connect(&process_, &QProcess::errorOccurred, this, &Seed47Process::HandleError);
@@ -330,6 +338,12 @@ void Seed47Process::ReadProgressLine(const QByteArray& line) {
         RequestStop();
         return;
     }
+    if (request_.value("operation").toString() == "sample_gee"
+        && status == "running" && event.value("stage").toString() == "gee_auth") {
+        if (!auth_timer_.isActive()) auth_timer_.start();
+    } else {
+        auth_timer_.stop();
+    }
     last_percent_ = percent;
     if (status != "running") {
         terminal_status_ = status;
@@ -426,6 +440,7 @@ void Seed47Process::HandleExit(int exit_code, QProcess::ExitStatus exit_status) 
 
 void Seed47Process::Complete(Outcome outcome, QString message) {
     stop_timer_.stop();
+    auth_timer_.stop();
     active_ = false;
     if (outcome == Outcome::Failed && !stderr_tail_.isEmpty()) {
         message += '\n' + QString::fromUtf8(stderr_tail_).trimmed();

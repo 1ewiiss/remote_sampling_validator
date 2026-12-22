@@ -319,6 +319,12 @@ void RemoteSamplingValidator::closeEvent(
 		return;
 	}
 
+	// The unsaved-changes prompt runs a nested event loop. Sampling may
+	// have transitioned to automatic packaging while it was open.
+	if (Seed47Busy(true) || is_sampling_busy_ || is_batch_running_) {
+		event->ignore();
+		return;
+	}
 	if (seed47 != nullptr && seed47->IsRunning()) {
 		setProperty(kSeed47ClosePending, true);
 		event->ignore();
