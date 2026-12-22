@@ -129,6 +129,13 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 	CreateCentralArea();
 	CreateDockWidgets();
 	CreateMenus();
+	menuBar()->hide();
+	new_task_action_->setEnabled(false);
+	add_classification_map_action_->setEnabled(false);
+	add_study_area_action_->setEnabled(false);
+	import_sample_points_action_->setEnabled(false);
+	convert_vector_file_action_->setEnabled(false);
+	convert_raster_file_action_->setEnabled(false);
 
 	auto* seed47 = new sampling::Seed47Process(this);
 	auto* tools_menu = menuBar()->findChild<QMenu*>("tools_menu");
@@ -136,7 +143,7 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 	tools_menu->setToolTipsVisible(true);
 	auto* run_seed47 = tools_menu->addAction(tr("运行评估请求（JSON）…"));
 	run_seed47->setObjectName("action_run_seed47");
-	run_seed47->setToolTip(tr("高级工具：选择 JSON 文件进行本地抽样或模型检查。联网获取光谱需单独调用 Python worker 的 sample_gee 操作。"));
+	run_seed47->setToolTip(tr("高级工具：选择 JSON 文件运行评估请求。使用 GEE 取数的请求需要联网及项目授权。"));
 	run_seed47->setStatusTip(run_seed47->toolTip());
 	auto* cancel_seed47 = tools_menu->addAction(tr("取消评估请求"));
 	cancel_seed47->setObjectName("action_cancel_seed47");
@@ -226,8 +233,20 @@ RemoteSamplingValidator::RemoteSamplingValidator(QWidget* parent)
 
 	CreateToolBar();
 	InitializeStatusBar();
+	statusBar()->hide();
 	CheckCoreEnvironment();
 	UpdateWindowTitle();
+
+	if (!has_active_task_) {
+		task_state_ = ValidationTaskState();
+		task_state_.task_name = tr("未命名任务");
+		task_state_.current_page_index = task_tab_widget_ == nullptr
+			? 0 : task_tab_widget_->currentIndex();
+		has_active_task_ = true;
+		current_project_path_.clear();
+		SetDirty(false);
+		RefreshTaskHomePage();
+	}
 }
 
 RemoteSamplingValidator::~RemoteSamplingValidator() {
@@ -300,6 +319,12 @@ void RemoteSamplingValidator::closeEvent(
 		return;
 	}
 
+	// The unsaved-changes prompt runs a nested event loop. Sampling may
+	// have transitioned to automatic packaging while it was open.
+	if (Seed47Busy(true) || is_sampling_busy_ || is_batch_running_) {
+		event->ignore();
+		return;
+	}
 	if (seed47 != nullptr && seed47->IsRunning()) {
 		setProperty(kSeed47ClosePending, true);
 		event->ignore();

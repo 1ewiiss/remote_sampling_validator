@@ -40,10 +40,31 @@ namespace {
     void ApplySampleItemStyle(
         QGraphicsEllipseItem* item,
         sampling::ReviewStatus review_status,
-        bool selected) {
+        bool selected,
+        bool compact) {
         if (item == nullptr) {
             return;
         }
+
+        if (compact) {
+            // 紧凑模式只服务于地类评估地图：亮红实心、白色细边，
+            // 选中时仅当前点略放大并加粗白边、提高层级。
+            const qreal radius = selected ? 3.35 : 3.0;
+            item->setRect(
+                QRectF(-radius, -radius, radius * 2.0, radius * 2.0));
+
+            QPen pen(QColor(255, 255, 255));
+            pen.setWidthF(selected ? 2.0 : 1.2);
+            pen.setCosmetic(true);
+            item->setPen(pen);
+            item->setBrush(
+                QBrush(QColor(255, 0, 0), Qt::SolidPattern));
+            item->setZValue(selected ? 1.0 : 0.0);
+            return;
+        }
+
+        // 旧样本确认模式沿用 10px 状态符号；从紧凑模式切回时恢复尺寸。
+        item->setRect(QRectF(-5.0, -5.0, 10.0, 10.0));
 
         QColor outline_color =
             UiTheme::Color(
@@ -364,6 +385,61 @@ bool MapCanvas::SetRasterLayer(
     return true;
 }
 
+bool MapCanvas::UpdateRasterLayerImage(
+    const sampling::RasterDisplayData& data,
+    QString* error_message) {
+    if (error_message != nullptr) {
+        error_message->clear();
+    }
+
+    if (data.preview.isNull()) {
+        SetErrorMessage(
+            error_message,
+            QStringLiteral("分类图预览为空。"));
+        return false;
+    }
+
+    if (!IsExtentValid(data.extent)) {
+        SetErrorMessage(
+            error_message,
+            QStringLiteral("分类图数值范围无效。"));
+        return false;
+    }
+
+    if (!data.image_to_map_transform.isInvertible()) {
+        SetErrorMessage(
+            error_message,
+            QStringLiteral("分类图的像素到地图坐标变换不可逆。"));
+        return false;
+    }
+
+    const QPixmap candidate_pixmap =
+        QPixmap::fromImage(data.preview);
+    if (candidate_pixmap.isNull()) {
+        SetErrorMessage(
+            error_message,
+            QStringLiteral("无法将分类图预览从 QImage 转换为 QPixmap。"));
+        return false;
+    }
+
+    QGraphicsPixmapItem* item =
+        raster_items_.value(QString(), nullptr);
+    if (item == nullptr || item->pixmap().isNull()) {
+        SetErrorMessage(
+            error_message,
+            QStringLiteral("分类图图层尚未加载。"));
+        return false;
+    }
+
+    const QTransform candidate_transform =
+        ToSceneTransform(data.image_to_map_transform);
+
+    item->setPixmap(candidate_pixmap);
+    item->setTransform(candidate_transform);
+    scene_->update();
+    return true;
+}
+
 bool MapCanvas::SetRasterLayer(
     const sampling::RasterDisplayData& data,
     QString* error_message) {
@@ -653,7 +729,8 @@ bool MapCanvas::SetSamplePoints(
         ApplySampleItemStyle(
             sample_item,
             sample.review_status,
-            sample_index == selected_sample_index_);
+            sample_index == selected_sample_index_,
+            compact_sample_style_);
     }
 
     sample_points_extent_ = candidate_extent;
@@ -679,6 +756,33 @@ bool MapCanvas::SetSamplePoints(
 
     scene_->update();
     return true;
+}
+
+void MapCanvas::SetCompactSampleStyle(bool enabled) {
+    compact_sample_style_ = enabled;
+
+    const QList<QGraphicsItem*> items =
+        sample_points_item_->childItems();
+    for (QGraphicsItem* item : items) {
+        auto* sample_item =
+            dynamic_cast<QGraphicsEllipseItem*>(item);
+        if (sample_item == nullptr) {
+            continue;
+        }
+
+        const int item_sample_index =
+            sample_item->data(kSampleIndexDataKey).toInt();
+        const auto review_status =
+            static_cast<sampling::ReviewStatus>(
+                sample_item->data(kReviewStatusDataKey).toInt());
+        ApplySampleItemStyle(
+            sample_item,
+            review_status,
+            item_sample_index == selected_sample_index_,
+            compact_sample_style_);
+    }
+
+    scene_->update();
 }
 
 void MapCanvas::SetLayersChangedCallback(std::function<void()> callback) {
@@ -718,7 +822,8 @@ void MapCanvas::SelectSample(
         ApplySampleItemStyle(
             sample_item,
             review_status,
-            item_sample_index == sample_index);
+            item_sample_index == sample_index,
+            compact_sample_style_);
     }
 
     scene_->update();

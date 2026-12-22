@@ -13,6 +13,7 @@
 #include "src/core/systematic_sampling.h"
 #include "src/core/vector_reader.h"
 
+#include <atomic>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -314,6 +315,17 @@ int main(int argc, char** argv) {
         WriteRaster(nodata_path, {1, wide_code, 2}, wide_code);
         RasterReader nodata_raster;
         Check(nodata_raster.Open(nodata_path));
+        QMap<int, qint64> counts;
+        Check(nodata_raster.CollectClassCounts(&counts, 2));
+        Require(counts.size() == 2 && counts.value(1) == 1 && counts.value(2) == 1,
+                "Class count scan included NoData or lost a valid class");
+        const auto prior_counts = counts;
+        Require(!nodata_raster.CollectClassCounts(&counts, 1).ok && counts == prior_counts,
+                "Class limit failed to stop the scan or replaced prior counts");
+        const std::atomic_bool cancelled{true};
+        Require(!nodata_raster.CollectClassCounts(&counts, 2, &cancelled).ok && counts == prior_counts,
+                "Cancelled scan published incomplete class counts");
+        std::cout << "PASS bounded and cancellable classification scan preserves prior counts\n";
         Check(SystematicSampling(&nodata_raster, &full_roi, regular_grid).Generate(&samples));
         Require(samples.size() == 2, "Systematic sampling did not skip NoData");
         PixelProbe probe(&raster);

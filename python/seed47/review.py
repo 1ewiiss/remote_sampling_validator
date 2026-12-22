@@ -16,6 +16,8 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 
 GROUPS = {"low": "低风险", "medium": "中风险", "high": "高风险"}
+# Kept for callers that inspect the legacy v1 export schema. New packages use
+# the Chinese visible columns below plus the hidden technical columns.
 POINT_COLUMNS = (
     "job_id", "point_id", "rank", "longitude", "latitude", "row", "col",
     "product_code", "layer", "risk_group", "risk", "review_group", "required",
@@ -23,10 +25,95 @@ POINT_COLUMNS = (
 )
 PACKAGE_NAME = "sample_package.zip"
 PLAN_VERSION = 1
+INSTRUCTIONS_SHEET = "说明"
+LEGEND_SHEET = "图例"
+
+# Human-facing columns, in order. "解译地类（下拉选择）" is column E.
+VISIBLE_COLUMNS = (
+    ("point_id", "样点 ID"),
+    ("required_text", "必须解译"),
+    ("product_code", "产品编码"),
+    ("product_name", "产品地类"),
+    ("interpretation", "解译地类（下拉选择）"),
+    ("image_date", "影像日期"),
+    ("notes", "备注"),
+)
+
+# Machine-facing columns stay in each risk sheet, hidden from interpretation.
+HIDDEN_COLUMNS = (
+    ("job_id", "job_id"),
+    ("review_group", "review_group"),
+    ("rank", "rank"),
+    ("row", "row"),
+    ("col", "col"),
+    ("layer", "layer"),
+    ("risk", "risk"),
+    ("risk_group", "risk_group"),
+    ("longitude", "longitude"),
+    ("latitude", "latitude"),
+)
+
+_STYLE_HEADER = 1
+_STYLE_READONLY = 2
+_STYLE_INPUT = 3
+_STYLE_ANNOTATION = 4
+_ROW_STYLES = (
+    _STYLE_READONLY, _STYLE_READONLY, _STYLE_READONLY, _STYLE_READONLY,
+    _STYLE_INPUT, _STYLE_ANNOTATION, _STYLE_ANNOTATION,
+    *(_STYLE_READONLY for _ in HIDDEN_COLUMNS),
+)
+_ROW_WIDTHS = (22, 10, 10, 20, 26, 14, 32, 38, 14, 8, 8, 8, 8, 10, 10, 14, 14)
+
+# Excel/OOXML writes a literal "_xHHHH_" sequence as "_x005F_xHHHH_" so that
+# readers do not mistake user text for the ST_Xstring escape syntax.
+_OOXML_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def _escape_text(value):
+    return _OOXML_ESCAPE.sub(r"_x005F_x\1_", value)
+
+
+def _decode_text(value):
+    return _OOXML_ESCAPE.sub(lambda match: chr(int(match[1], 16)), value)
+
+
+def _column_name(index):
+    name = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(ord("A") + remainder) + name
+    return name
 
 
 def _ratio(value):
     return type(value) in (int, float) and 0 <= value <= 1
+
+
+def _legend_maps(legend, *, require_unique_names=True):
+    """Return code->name and trimmed-name->code maps for the task legend."""
+    if not isinstance(legend, list):
+        raise ValueError("图例须为本次任务图例的列表。")
+    by_code = {}
+    by_name = {}
+    for index, entry in enumerate(legend, 1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"图例第 {index} 项格式无效。")
+        code, name = entry.get("code"), entry.get("name")
+        if type(code) is not int:
+            raise ValueError(f"图例第 {index} 项的地类编码须为整数。")
+        if not isinstance(name, str):
+            raise ValueError(f"图例第 {index} 项的地类名称须为文字。")
+        name = name.strip()
+        if not name:
+            raise ValueError(f"图例第 {index} 项的地类名称不能为空。")
+        if require_unique_names and name in by_name:
+            raise ValueError(f"图例中的地类名称去空格后须唯一，重复名称：{name}")
+        if code in by_code:
+            raise ValueError(f"图例中的地类编码须唯一，重复编码：{code}")
+        by_code[code] = name
+        by_name[name] = code
+    return by_code, by_name
 
 
 def _parameters(value):
@@ -188,24 +275,114 @@ _CONTENT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 _SHEET_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml."
 
 
-def _sheet(rows, widths, filter_header):
+@dataclass(frozen=True)
+class _Sheet:
+    """One worksheet with the optional styling needed by the review export."""
+
+    name: str
+    rows: list
+    widths: tuple
+    filter_header: bool = False
+    data_styles: tuple = ()
+    header_style: int = 0
+    hidden_columns: frozenset = frozenset()
+    validations: tuple = ()
+    readonly_ranges: tuple = ()
+    protected: bool = False
+    hidden: bool = False
+
+
+def _as_sheet(sheet):
+    if isinstance(sheet, _Sheet):
+        return sheet
+    name, rows, widths, filter_header = sheet
+    return _Sheet(name, rows, widths, filter_header)
+
+
+def _styles_xml():
+    root = ET.Element("styleSheet", xmlns=_SHEET_NS)
+
+    fonts = ET.SubElement(root, "fonts", count="2")
+    for bold in (False, True):
+        font = ET.SubElement(fonts, "font")
+        if bold:
+            ET.SubElement(font, "b")
+        ET.SubElement(font, "sz", val="11")
+        ET.SubElement(font, "name", val="Calibri")
+        ET.SubElement(font, "family", val="2")
+
+    fills = ET.SubElement(root, "fills", count="5")
+    for pattern in ("none", "gray125"):
+        fill = ET.SubElement(fills, "fill")
+        ET.SubElement(fill, "patternFill", patternType=pattern)
+    for color in ("FFD9E1F2", "FFF2F2F2", "FFFFFF00"):
+        fill = ET.SubElement(fills, "fill")
+        pattern = ET.SubElement(fill, "patternFill", patternType="solid")
+        ET.SubElement(pattern, "fgColor", rgb=color)
+        ET.SubElement(pattern, "bgColor", indexed="64")
+
+    borders = ET.SubElement(root, "borders", count="2")
+    plain_border = ET.SubElement(borders, "border")
+    for side in ("left", "right", "top", "bottom"):
+        ET.SubElement(plain_border, side)
+    ET.SubElement(plain_border, "diagonal")
+    thin_border = ET.SubElement(borders, "border")
+    for side in ("left", "right", "top", "bottom"):
+        edge = ET.SubElement(thin_border, side, style="thin")
+        ET.SubElement(edge, "color", rgb="FFBFBFBF")
+    ET.SubElement(thin_border, "diagonal")
+
+    style_xfs = ET.SubElement(root, "cellStyleXfs", count="1")
+    ET.SubElement(style_xfs, "xf", numFmtId="0", fontId="0", fillId="0", borderId="0")
+    cell_xfs = ET.SubElement(root, "cellXfs", count="5")
+    ET.SubElement(cell_xfs, "xf", numFmtId="0", fontId="0", fillId="0", borderId="0", xfId="0")
+    header = ET.SubElement(cell_xfs, "xf", numFmtId="0", fontId="1", fillId="2", borderId="1",
+                           xfId="0", applyFont="1", applyFill="1", applyBorder="1", applyAlignment="1")
+    ET.SubElement(header, "alignment", horizontal="center", vertical="center", wrapText="1")
+    for fill_id, locked in ((3, "1"), (4, "0"), (0, "0")):
+        xf = ET.SubElement(cell_xfs, "xf", numFmtId="0", fontId="0", fillId=str(fill_id),
+                           borderId="1", xfId="0", applyFill="1" if fill_id else "0",
+                           applyBorder="1", applyProtection="1")
+        ET.SubElement(xf, "protection", locked=locked)
+
+    styles = ET.SubElement(root, "cellStyles", count="1")
+    ET.SubElement(styles, "cellStyle", name="Normal", xfId="0", builtinId="0")
+    ET.SubElement(root, "dxfs", count="0")
+    ET.SubElement(root, "tableStyles", count="0", defaultTableStyle="TableStyleMedium2",
+                  defaultPivotStyle="PivotStyleLight16")
+    return _xml(root)
+
+
+def _sheet(spec):
     root = ET.Element("worksheet", xmlns=_SHEET_NS)
-    if filter_header:
+    if spec.filter_header:
         views = ET.SubElement(root, "sheetViews")
         view = ET.SubElement(views, "sheetView", workbookViewId="0")
         ET.SubElement(view, "pane", ySplit="1", topLeftCell="A2", activePane="bottomLeft", state="frozen")
+    if spec.hidden_columns:
+        ET.SubElement(root, "sheetFormatPr", defaultRowHeight="15", outlineLevelCol="1")
     columns = ET.SubElement(root, "cols")
-    for index, width in enumerate(widths, 1):
-        ET.SubElement(columns, "col", min=str(index), max=str(index), width=str(width), customWidth="1")
+    for index, width in enumerate(spec.widths, 1):
+        attributes = {"min": str(index), "max": str(index), "width": str(width), "customWidth": "1"}
+        if index - 1 in spec.hidden_columns:
+            attributes.update(hidden="1", outlineLevel="1")
+        ET.SubElement(columns, "col", **attributes)
     sheet_data = ET.SubElement(root, "sheetData")
-    for number, row in enumerate(rows, 1):
+    for number, row in enumerate(spec.rows, 1):
         element = ET.SubElement(sheet_data, "row", r=str(number))
         for index, value in enumerate(row):
+            if number == 1:
+                style = spec.header_style
+            else:
+                style = spec.data_styles[index] if index < len(spec.data_styles) else 0
+            if value is None and not style:
+                continue
+            address = f"{_column_name(index)}{number}"
+            cell = ET.SubElement(element, "c", r=address)
+            if style:
+                cell.set("s", str(style))
             if value is None:
                 continue
-            # All supplied tables have at most 16 columns (A to P).
-            address = f"{chr(ord('A') + index)}{number}"
-            cell = ET.SubElement(element, "c", r=address)
             if type(value) is bool:
                 cell.set("t", "b")
                 ET.SubElement(cell, "v").text = str(int(value))
@@ -215,13 +392,40 @@ def _sheet(rows, widths, filter_header):
                 # Inline strings keep IDs, long integer codes and user text verbatim.
                 cell.set("t", "inlineStr")
                 text = ET.SubElement(ET.SubElement(cell, "is"), "t", {"xml:space": "preserve"})
-                text.text = str(value)
-    if filter_header:
-        ET.SubElement(root, "autoFilter", ref=f"A1:P{len(rows)}")
+                text.text = _escape_text(str(value))
+    if spec.protected:
+        # Keep the existing filter usable. Unprotect without a password for full-row sorting.
+        ET.SubElement(root, "sheetProtection", sheet="1", autoFilter="0")
+    if spec.filter_header:
+        column_count = max(max((len(row) for row in spec.rows), default=0), len(spec.widths))
+        ET.SubElement(root, "autoFilter",
+                      ref=f"A1:{_column_name(column_count - 1)}{len(spec.rows)}")
+    if spec.validations or spec.readonly_ranges:
+        validations = ET.SubElement(root, "dataValidations",
+                                    count=str(len(spec.validations) + len(spec.readonly_ranges)))
+        for sqref, formula in spec.validations:
+            validation = ET.SubElement(
+                validations, "dataValidation", type="list", allowBlank="1", showDropDown="0",
+                showInputMessage="1", showErrorMessage="1", errorStyle="stop",
+                errorTitle="解译地类", error="请从下拉列表选择本次图例中的地类名称。",
+                promptTitle="解译地类（下拉选择）", prompt="请从下拉列表选择地类名称；必填点不能留空。",
+                sqref=sqref,
+            )
+            ET.SubElement(validation, "formula1").text = formula
+        # Retain input validation even if the user unprotects the sheet for sorting.
+        for sqref in spec.readonly_ranges:
+            validation = ET.SubElement(
+                validations, "dataValidation", type="custom", allowBlank="0",
+                showInputMessage="0", showErrorMessage="1", errorStyle="stop",
+                errorTitle="只读列", error="前四列由软件生成，不能修改。",
+                sqref=sqref,
+            )
+            ET.SubElement(validation, "formula1").text = "FALSE()"
     return _xml(root)
 
 
 def _workbook(sheets):
+    specs = [_as_sheet(sheet) for sheet in sheets]
     output = BytesIO()
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
         types = ET.Element("Types", xmlns=_CONTENT_NS)
@@ -229,6 +433,7 @@ def _workbook(sheets):
                       ContentType="application/vnd.openxmlformats-package.relationships+xml")
         ET.SubElement(types, "Default", Extension="xml", ContentType="application/xml")
         ET.SubElement(types, "Override", PartName="/xl/workbook.xml", ContentType=_SHEET_MIME + "sheet.main+xml")
+        ET.SubElement(types, "Override", PartName="/xl/styles.xml", ContentType=_SHEET_MIME + "styles+xml")
         root_rels = ET.Element("Relationships", xmlns=_PKG_NS)
         ET.SubElement(root_rels, "Relationship", Id="rId1", Type=_RELS_NS + "/officeDocument",
                       Target="xl/workbook.xml")
@@ -237,13 +442,19 @@ def _workbook(sheets):
         ET.SubElement(views, "workbookView")
         names = ET.SubElement(workbook, "sheets")
         workbook_rels = ET.Element("Relationships", xmlns=_PKG_NS)
-        for index, (name, rows, widths, filter_header) in enumerate(sheets, 1):
+        for index, spec in enumerate(specs, 1):
             path = f"worksheets/sheet{index}.xml"
             reference = f"rId{index}"
-            ET.SubElement(names, "sheet", name=name, sheetId=str(index), attrib={"r:id": reference})
+            attributes = {"r:id": reference}
+            if spec.hidden:
+                attributes["state"] = "hidden"
+            ET.SubElement(names, "sheet", name=spec.name, sheetId=str(index), attrib=attributes)
             ET.SubElement(workbook_rels, "Relationship", Id=reference, Type=_RELS_NS + "/worksheet", Target=path)
             ET.SubElement(types, "Override", PartName="/xl/" + path, ContentType=_SHEET_MIME + "worksheet+xml")
-            archive.writestr("xl/" + path, _sheet(rows, widths, filter_header))
+            archive.writestr("xl/" + path, _sheet(spec))
+        ET.SubElement(workbook_rels, "Relationship", Id=f"rId{len(specs) + 1}",
+                      Type=_RELS_NS + "/styles", Target="styles.xml")
+        archive.writestr("xl/styles.xml", _styles_xml())
         archive.writestr("[Content_Types].xml", _xml(types))
         archive.writestr("_rels/.rels", _xml(root_rels))
         archive.writestr("xl/workbook.xml", _xml(workbook))
@@ -252,6 +463,7 @@ def _workbook(sheets):
 
 
 def _instructions(result, year, legend, plan):
+    by_code, _ = _legend_maps(legend)
     settings = plan["parameters"]
     rows = [
         ("样点解译说明", None),
@@ -261,7 +473,6 @@ def _instructions(result, year, legend, plan):
         ("低风险上限", settings["t_low"]),
         ("中风险上限", settings["t_review"]),
         ("核验方式", "全量核验" if settings["review_mode"] == "full" else "分层随机核验"),
-        ("核验种子", plan["audit_seed"]),
     ]
     if settings["review_mode"] == "random":
         rows.extend([
@@ -271,32 +482,84 @@ def _instructions(result, year, legend, plan):
     rows.extend([
         ("分组规则", "低风险包含低风险上限。中风险包含中风险上限。超过中风险上限为高风险。"),
         ("核验规则", "全量核验需填齐所有样点。分层随机核验时，高风险全部必填，低、中风险按原抽样层分组，每个非空组至少核验一点。"),
-        ("required", "TRUE 表示必填。FALSE 点可补填。"),
-        ("reference_code", "填写下方图例中的整数参考地类编码。编码 0 有独立含义。未解译的可选点留空。"),
-        ("image_date、notes", "可填写影像日期、判读依据及备注。"),
-        ("任务与点号", "保留 job_id 和 point_id。可调整组内行顺序。"),
-        ("坐标", "WGS84，经度在前，纬度在后。row 和 col 从 0 开始。"),
+        ("必须解译", "“是”表示必填，“否”表示选填。"),
+        ("解译地类（下拉选择）", "请在黄色输入列从下拉列表选择地类名称。必填点不能留空；选填点留空按未解译处理，不按编码 0 或正确分类处理。请勿填写整数编码、公式或图例之外的名称。"),
+        ("产品地类", "由本次图例按产品编码自动匹配，仅作参考，不会预填到解译列。"),
+        ("影像日期、备注", "可按需填写影像日期、判读依据及备注。"),
+        ("任务与点号", "样点 ID 和隐藏的 job_id 用于对应任务与样点。可按“必须解译”筛选，导入时按样点 ID 逐一回填。"),
+        ("整行排序", "如需排序，先在“审阅”中取消工作表保护（无需密码），再使用表头筛选箭头对整张表排序，保留隐藏列。请勿单独排序某一列。"),
+        ("隐藏列", "job_id、review_group、rank、row、col、layer、risk、risk_group、longitude、latitude 为技术字段，默认隐藏，请勿修改。"),
+        ("图例", "“图例”工作表列出本次任务的完整地类名称（去首尾空白），供下拉选择与按名称反查编码。"),
         ("地类编码", "类别名称"),
     ])
-    rows.extend((entry["code"], entry["name"]) for entry in legend)
+    rows.extend((code, by_code[code]) for code in by_code)
     return rows
 
 
 def write_package(path: Path, result, year, legend, plan):
-    grouped = {group: [] for group in GROUPS}
-    for sample, review in zip(result["points"], plan["points"]):
-        point = {**sample, **review, "job_id": result["job_id"]}
-        grouped[point["review_group"]].append(point)
+    by_code, _ = _legend_maps(legend)
+    samples = {}
+    for sample in result["points"]:
+        point_id = sample.get("point_id")
+        if point_id in samples:
+            raise ValueError(f"抽样结果中的点号重复：{point_id}")
+        samples[point_id] = sample
+    reviews = {}
+    for item in plan["points"]:
+        point_id = item.get("point_id")
+        if point_id in reviews:
+            raise ValueError(f"核验计划中的点号重复：{point_id}")
+        reviews[point_id] = item
+    if samples.keys() != reviews.keys():
+        raise ValueError("核验计划与已发布抽样的点号集合不一致。")
 
-    widths = (42, 47, 9, 20, 20, 9, 9, 17, 10, 15, 17, 16, 13, 18, 16, 34)
+    grouped = {group: [] for group in GROUPS}
+    for point_id, sample in samples.items():
+        item = reviews[point_id]
+        group = item.get("review_group")
+        if group not in GROUPS:
+            raise ValueError(f"点 {point_id} 的核验组无效。")
+        product_code = sample.get("product_code")
+        if type(product_code) is not int or product_code not in by_code:
+            raise ValueError(f"本次图例缺少产品编码 {product_code!r} 的地类名称。")
+        point = {**sample, **item, "job_id": result["job_id"], "product_name": by_code[product_code]}
+        grouped[group].append(point)
+
+    header = [label for _, label in VISIBLE_COLUMNS] + [label for _, label in HIDDEN_COLUMNS]
+    columns = _ROW_STYLES
     sheets = []
     with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
         for group, label in GROUPS.items():
             points = grouped[group]
             archive.writestr(f"{group}.kml", _kml(group, points))
-            rows = [POINT_COLUMNS, *(tuple(point.get(key) for key in POINT_COLUMNS) for point in points)]
-            sheets.append((label, rows, widths, True))
-        sheets.append(("说明", _instructions(result, year, legend, plan), (28, 115), False))
+            rows = [header]
+            for point in points:
+                rows.append((
+                    point["point_id"],
+                    "是" if point["required"] else "否",
+                    point["product_code"],
+                    point["product_name"],
+                    None,
+                    point.get("image_date"),
+                    point.get("notes"),
+                    *(point.get(name) for name, _ in HIDDEN_COLUMNS),
+                ))
+            validations = ()
+            if points:
+                validations = ((
+                    f"E2:E{len(points) + 1}",
+                    f"'{LEGEND_SHEET}'!$A$2:$A${len(by_code) + 1}",
+                ),)
+            sheets.append(_Sheet(
+                label, rows, _ROW_WIDTHS, True, data_styles=columns, header_style=_STYLE_HEADER,
+                hidden_columns=frozenset(range(len(VISIBLE_COLUMNS), len(header))),
+                validations=validations, protected=True,
+                readonly_ranges=((f"A2:D{len(points) + 1}",) if points else ()),
+            ))
+        sheets.append(_Sheet(INSTRUCTIONS_SHEET, _instructions(result, year, legend, plan), (28, 115)))
+        legend_rows = [("地类名称", "编码")]
+        legend_rows.extend((by_code[code], code) for code in by_code)
+        sheets.append(_Sheet(LEGEND_SHEET, legend_rows, (30, 14), hidden=True))
         archive.writestr("interpretation.xlsx", _workbook(sheets))
 
 
@@ -323,7 +586,7 @@ def _xml_part(archive, path):
 def _xlsx_text(element):
     parts = element.findall("{*}t") + element.findall("{*}r/{*}t")
     text = "".join(part.text or "" for part in parts)
-    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda match: chr(int(match[1], 16)), text)
+    return _decode_text(text)
 
 
 def _xlsx_relationships(archive):
@@ -423,6 +686,22 @@ def _reference(cell, codes):
     return int(number)
 
 
+def _interpretation_name(cell, names):
+    """Translate the selected 地类名称 to its legend code; blank stays None."""
+    if not cell.kind or (cell.kind == "str" and not cell.text.strip()):
+        return None
+    if cell.kind in ("formula", "e"):
+        raise ValueError("解译地类须从下拉列表选择地类名称，不能使用公式或错误值")
+    if cell.kind not in ("n", "str"):
+        raise ValueError("解译地类须从下拉列表选择地类名称")
+    value = cell.text.strip()
+    if not value:
+        return None
+    if value not in names:
+        raise ValueError(f"解译地类不在本次图例中：{value[:80]}（请从下拉列表选择地类名称）")
+    return names[value]
+
+
 def _annotation(cell, field, date_styles, epoch1904):
     if cell.kind in ("formula", "e"):
         raise ValueError(f"{field} 须填写日期或文字，或留空")
@@ -464,25 +743,53 @@ def _check_workbook_identity(archive, sheets, strings, result):
     return issues
 
 
-def _group_refill(archive, path, sheet, group, points, job_id, codes, strings, dates, epoch1904, located, accepted):
-    columns = ("job_id", "point_id", "review_group", "reference_code", "image_date", "notes")
-    required = columns[:4]
-    rows = _sheet_rows(archive, path)
+def _matches_original(cell, value):
+    if isinstance(value, str):
+        return cell.kind == "str" and cell.text == value
+    if cell.kind not in ("n", "str"):
+        return False
+    try:
+        return Decimal(cell.text) == value
+    except InvalidOperation:
+        return False
+
+
+def _review_header(rows, strings, by_name):
     number, cells = next(rows, (0, {}))
+    if by_name:
+        columns = {label: key for key, label in VISIBLE_COLUMNS + HIDDEN_COLUMNS}
+        required = list(columns)
+    else:
+        # Older code-based workbooks can omit descriptive columns.
+        columns = {key: key for key in POINT_COLUMNS}
+        required = ["job_id", "point_id", "review_group", "reference_code"]
     header = {}
+    seen = set()
     for column, element in cells.items():
-        name = _read_cell(element, strings).text
-        if name in columns:
-            if name in header:
-                return [_issue(sheet, number, "", "invalid_header", f"列名重复：{name}")]
-            header[name] = column
-    missing = [name for name in required if name not in header]
+        label = _read_cell(element, strings).text
+        if label not in columns:
+            if label in POINT_COLUMNS or any(label == title for _, title in VISIBLE_COLUMNS):
+                return {}, f"不能混用新版中文列和旧版英文列：{label}"
+            continue
+        if label in seen:
+            return {}, f"列名重复：{label}"
+        seen.add(label)
+        key = columns[label]
+        header["reference" if key in ("interpretation", "reference_code") else key] = column
+    missing = [label for label in required if label not in seen]
     if number != 1 or missing:
-        return [_issue(sheet, 1, "", "invalid_header", f"缺少解译列：{', '.join(missing or required)}")]
+        return {}, f"缺少解译列：{', '.join(missing or required)}"
+    return header, ""
+
+
+def _group_refill(rows, header, sheet, group, points, job_id, legend_maps, strings, dates, epoch1904,
+                  located, accepted, reference_is_name):
+    by_code, by_name = legend_maps
+    labels = dict(VISIBLE_COLUMNS + HIDDEN_COLUMNS)
 
     issues = []
     for number, cells in rows:
-        row = {name: _read_cell(cells.get(header.get(name)), strings) for name in columns}
+        row = {name: _read_cell(cells.get(column), strings) for name, column in header.items()}
         if not any(cell.kind in ("formula", "e") or cell.text.strip() for cell in row.values()):
             continue
         point_id = row["point_id"].text
@@ -501,16 +808,33 @@ def _group_refill(archive, path, sheet, group, points, job_id, codes, strings, d
         if point["review_group"] != group or row["review_group"].text != group:
             issues.append(_issue(sheet, number, point_id, "wrong_group", "工作表或解译组与已保存的核验计划不一致"))
             continue
+        # Compare by point ID, never by worksheet position. Legacy exports may omit
+        # the descriptive fields, but must still carry the task and review group.
+        expected = {
+            "required_text": "是" if point["required"] else "否",
+            "product_name": by_code[point["product_code"]],
+            **{key: point[key] for key in ("product_code", "rank", "row", "col", "layer")},
+        }
+        changed = [labels[key] for key, value in expected.items()
+                   if key in header and not _matches_original(row[key], value)]
+        if changed:
+            issues.append(_issue(sheet, number, point_id, "modified_original",
+                                 f"只读字段与原样点不一致：{'、'.join(changed)}"))
+            continue
         try:
-            reference = _reference(row["reference_code"], codes)
+            if reference_is_name:
+                reference = _interpretation_name(row["reference"], by_name)
+            else:
+                reference = _reference(row["reference"], by_code)
         except ValueError as error:
             issues.append(_issue(sheet, number, point_id, "invalid_reference", str(error)))
             continue
         if reference is None and point["required"]:
-            issues.append(_issue(sheet, number, point_id, "missing_required", "必填点缺少参考地类"))
+            issues.append(_issue(sheet, number, point_id, "missing_required", "必填点缺少参考地类（解译地类不能留空）"))
             continue
         try:
-            annotations = {field: _annotation(row[field], field, dates, epoch1904) for field in columns[-2:]}
+            annotations = {field: _annotation(row.get(field, _EMPTY_CELL), field, dates, epoch1904)
+                           for field in ("image_date", "notes")}
         except ValueError as error:
             issues.append(_issue(sheet, number, point_id, "invalid_annotation", str(error)))
             continue
@@ -523,20 +847,33 @@ def read_interpretation(path: Path, result, plan, legend):
     if plan.get("sample_run_id") != result["run_id"]:
         raise ValueError("核验计划与当前已发布抽样不一致")
     plan = make_plan(result, plan["parameters"], plan)
-    points = {point["point_id"]: point for point in plan["points"]}
-    codes = {entry["code"] for entry in legend}
+    samples = {point["point_id"]: point for point in result["points"]}
+    points = {point["point_id"]: {**samples[point["point_id"]], **point} for point in plan["points"]}
     located = set()
     accepted = {}
     try:
         with ZipFile(path) as archive:
             sheets, strings, dates, epoch1904 = _workbook_parts(archive)
             issues = _check_workbook_identity(archive, sheets, strings, result)
+            # Detect the layout once for the entire workbook before interpreting any cell.
+            groups = []
+            by_name = LEGEND_SHEET in sheets
             for group, sheet in GROUPS.items():
                 if sheet not in sheets:
                     issues.append(_issue(sheet, 1, "", "missing_sheet", "找不到原解译工作表"))
                     continue
-                issues.extend(_group_refill(archive, sheets[sheet], sheet, group, points, result["job_id"],
-                                            codes, strings, dates, epoch1904, located, accepted))
+                rows = _sheet_rows(archive, sheets[sheet])
+                header, error = _review_header(rows, strings, by_name)
+                if error:
+                    issues.append(_issue(sheet, 1, "", "invalid_header", error))
+                else:
+                    groups.append((group, sheet, rows, header))
+            if issues:
+                return {"issues": issues}
+            legend_maps = _legend_maps(legend, require_unique_names=by_name)
+            for group, sheet, rows, header in groups:
+                issues.extend(_group_refill(rows, header, sheet, group, points, result["job_id"],
+                                            legend_maps, strings, dates, epoch1904, located, accepted, by_name))
     except (BadZipFile, ET.ParseError, KeyError, ValueError, RuntimeError) as error:
         raise ValueError(f"无法读取 Excel 解译工作簿：{error}") from error
 

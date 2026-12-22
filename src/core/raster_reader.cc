@@ -866,6 +866,190 @@ namespace sampling {
         return result;
     }
 
+    OperationResult RasterReader::CollectClassCounts(QMap<int, qint64>* class_counts,
+        int max_classes, const std::atomic_bool* cancelled) const {
+        if (class_counts == nullptr) {
+            return OperationResult::Fail("Class count output is null");
+        }
+        if (dataset_ == nullptr || first_band_ == nullptr) {
+            return OperationResult::Fail("Raster is not open");
+        }
+
+        constexpr int kChunkPixels = 64 * 1024;
+        QMap<int, qint64> next_counts;
+        for (int row = 0; row < info_.height; ++row) {
+            for (int column = 0; column < info_.width;) {
+                if (cancelled && cancelled->load()) {
+                    return OperationResult::Fail(QStringLiteral("已取消分类图扫描。"));
+                }
+                const int count = std::min(kChunkPixels, info_.width - column);
+                std::vector<int> labels;
+                std::vector<std::uint8_t> is_no_data;
+                const OperationResult result = ReadRowWindow(
+                    column, row, count, nullptr, &labels, &is_no_data);
+                if (!result.ok) {
+                    return result;
+                }
+                for (int index = 0; index < count; ++index) {
+                    if (is_no_data[static_cast<std::size_t>(index)] == 0) {
+                        ++next_counts[labels[static_cast<std::size_t>(index)]];
+                        if (max_classes > 0 && next_counts.size() > max_classes) {
+                            return OperationResult::Fail(QStringLiteral(
+                                "有效地类数超过 %1，无法在目标样点上限内覆盖全部地类。请确认选择了分类栅格。").arg(max_classes));
+                        }
+                    }
+                }
+                column += count;
+            }
+        }
+
+        *class_counts = std::move(next_counts);
+        return OperationResult::Ok();
+    }
+
+    QMap<int, QColor> RasterReader::EmbeddedClassColors() const {
+        QMap<int, QColor> colors;
+        auto* band = static_cast<GDALRasterBand*>(first_band_);
+        if (dataset_ == nullptr || band == nullptr) {
+            return colors;
+        }
+
+        const GDALColorTable* color_table = band->GetColorTable();
+        if (color_table == nullptr) {
+            return colors;
+        }
+
+        const int entry_count = color_table->GetColorEntryCount();
+        for (int code = 0; code < entry_count; ++code) {
+            const GDALColorEntry* entry = color_table->GetColorEntry(code);
+            if (entry == nullptr) {
+                continue;
+            }
+            colors.insert(
+                code,
+                QColor(
+                    std::clamp(static_cast<int>(entry->c1), 0, 255),
+                    std::clamp(static_cast<int>(entry->c2), 0, 255),
+                    std::clamp(static_cast<int>(entry->c3), 0, 255),
+                    std::clamp(static_cast<int>(entry->c4), 0, 255)));
+        }
+        return colors;
+    }
+
+    OperationResult RasterReader::ApplyClassPalette(const QMap<int, QColor>& palette) {
+        if (dataset_ == nullptr || first_band_ == nullptr) {
+            return OperationResult::Fail("Raster is not open");
+        }
+        if (display_data_.preview.isNull()) {
+            return OperationResult::Fail("Raster preview is not initialized");
+        }
+
+        const int preview_width = display_data_.preview.width();
+        const int preview_height = display_data_.preview.height();
+        if (preview_width <= 0 || preview_height <= 0 ||
+            info_.width <= 0 || info_.height <= 0) {
+            return OperationResult::Fail("Raster preview dimensions are invalid");
+        }
+
+        auto* band = static_cast<GDALRasterBand*>(first_band_);
+        if (band == nullptr) {
+            return OperationResult::Fail("Cannot read first raster band");
+        }
+        if (GDALDataTypeIsComplex(band->GetRasterDataType())) {
+            return OperationResult::Fail("Classification raster must contain real values");
+        }
+
+        const std::size_t pixel_count =
+            static_cast<std::size_t>(preview_width) *
+            static_cast<std::size_t>(preview_height);
+        if (pixel_count > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            return OperationResult::Fail("Raster preview is too large");
+        }
+
+        std::vector<int> labels(pixel_count, 0);
+        std::vector<std::uint8_t> is_no_data(pixel_count, 255);
+        if (!(band->GetMaskFlags() & GMF_ALL_VALID)) {
+            auto* mask_band = band->GetMaskBand();
+            if (mask_band == nullptr) {
+                return OperationResult::Fail("Cannot access raster validity mask");
+            }
+            if (mask_band->RasterIO(
+                    GF_Read, 0, 0, info_.width, info_.height,
+                    is_no_data.data(), preview_width, preview_height,
+                    GDT_Byte, 0, 0, nullptr) != CE_None) {
+                return OperationResult::Fail(
+                    "Cannot read raster validity mask for classification preview");
+            }
+        }
+
+        const auto read_values =
+            [&](auto* raw, GDALDataType buffer_type, auto no_data,
+                bool has_no_data) -> OperationResult {
+                if (band->RasterIO(
+                        GF_Read, 0, 0, info_.width, info_.height,
+                        raw, preview_width, preview_height,
+                        buffer_type, 0, 0, nullptr) != CE_None) {
+                    return OperationResult::Fail(
+                        "Cannot read raster classification values for preview");
+                }
+                return DecodeClassifiedSpan(
+                    raw, static_cast<int>(pixel_count), no_data, has_no_data,
+                    nullptr, labels.data(), is_no_data.data());
+            };
+
+        const GDALDataType type = band->GetRasterDataType();
+        int has_no_data = 0;
+        OperationResult decode_result;
+        if (type == GDT_Int64) {
+            const auto no_data = band->GetNoDataValueAsInt64(&has_no_data);
+            std::vector<std::int64_t> raw(pixel_count);
+            decode_result = read_values(
+                raw.data(), GDT_Int64, no_data, has_no_data != 0);
+        } else if (type == GDT_UInt64) {
+            const auto no_data = band->GetNoDataValueAsUInt64(&has_no_data);
+            std::vector<std::uint64_t> raw(pixel_count);
+            decode_result = read_values(
+                raw.data(), GDT_UInt64, no_data, has_no_data != 0);
+        } else {
+            const double no_data = band->GetNoDataValue(&has_no_data);
+            std::vector<double> raw(pixel_count);
+            decode_result = read_values(
+                raw.data(), GDT_Float64, no_data, has_no_data != 0);
+        }
+        if (!decode_result.ok) {
+            return decode_result;
+        }
+
+        QImage next_preview(
+            preview_width, preview_height, QImage::Format_ARGB32);
+        if (next_preview.isNull()) {
+            return OperationResult::Fail("Cannot allocate raster preview image");
+        }
+        next_preview.fill(Qt::transparent);
+
+        for (int row = 0; row < preview_height; ++row) {
+            auto* output_row =
+                reinterpret_cast<QRgb*>(next_preview.scanLine(row));
+            for (int column = 0; column < preview_width; ++column) {
+                const std::size_t index =
+                    static_cast<std::size_t>(row) *
+                        static_cast<std::size_t>(preview_width) +
+                    static_cast<std::size_t>(column);
+                if (is_no_data[index] != 0) {
+                    continue;
+                }
+                const auto color = palette.constFind(labels[index]);
+                if (color == palette.constEnd() || !color.value().isValid()) {
+                    continue;
+                }
+                output_row[column] = color.value().rgba();
+            }
+        }
+
+        display_data_.preview = std::move(next_preview);
+        return OperationResult::Ok();
+    }
+
     OperationResult RasterReader::ReadClassifiedSpan(
         int column, int row, int count, const std::uint8_t* included,
         int* labels, std::uint8_t* mask) const {

@@ -47,23 +47,15 @@ void RemoteSamplingValidator::SetDirty(
 
 void RemoteSamplingValidator::
 UpdateWindowTitle() {
-    const QString task_name =
-        task_state_.task_name
-        .trimmed()
-        .isEmpty()
-        ? tr("未命名任务")
-        : task_state_.task_name;
+	const QString dirty_mark =
+		is_dirty_
+		? QStringLiteral("*")
+		: QString();
 
-    const QString dirty_mark =
-        is_dirty_
-        ? QStringLiteral("*")
-        : QString();
-
-    setWindowTitle(
-        tr("%1%2 - 自动化遥感抽样验证软件")
-        .arg(
-            task_name,
-            dirty_mark));
+	setWindowTitle(
+		tr("RSV 土地覆盖精度评估%1")
+		.arg(
+			dirty_mark));
 }
 
 bool RemoteSamplingValidator::
@@ -961,8 +953,13 @@ RestoreTaskState(
     task_state_.compatibility_warnings.append(RestoreSeed47State());
 
     if (task_tab_widget_ != nullptr) {
+        const int seed_index = seed47_page_ == nullptr
+            ? -1 : task_tab_widget_->indexOf(seed47_page_);
         task_tab_widget_->setCurrentIndex(
-            task_state_.current_page_index);
+            seed_index >= 0 ? seed_index : task_state_.current_page_index);
+        if (seed_index >= 0) {
+            task_state_.current_page_index = seed_index;
+        }
     }
 
     is_restoring_state_ = false;
@@ -1015,7 +1012,9 @@ ResetTaskUi() {
 
     if (task_tab_widget_ != nullptr) {
         const QScopedValueRollback<bool> restoring(is_restoring_state_, true);
-        task_tab_widget_->setCurrentIndex(0);
+        const int seed_index = seed47_page_ == nullptr
+            ? -1 : task_tab_widget_->indexOf(seed47_page_);
+        task_tab_widget_->setCurrentIndex(seed_index >= 0 ? seed_index : 0);
     }
     selected_sample_index_ = -1;
     review_form_dirty_ = false;
