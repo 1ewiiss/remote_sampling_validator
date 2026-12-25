@@ -1,6 +1,6 @@
 # Windows x64 构建与发布
 
-已有便携包时，直接从完整发布目录双击 `Start-Seed47.cmd`。桌面操作见 [传统抽样、样本精度评估与批处理使用指南](../../src/docs/desktop_guide.md) 和 [土地覆盖精度评估桌面指南](../../src/docs/seed47_desktop_guide.md)。
+本文适用于 RSV v1.0.1（Windows x64）。安装正式版请看[下载安装](../../README.md#下载安装)，日常操作请看[土地覆盖精度评估桌面指南](../../src/docs/seed47_desktop_guide.md)。完整安装后，从便携目录运行 `Start-Seed47.cmd`。传统界面仅供[历史版本参考](../../src/docs/desktop_guide.md)。
 
 ## 从源码构建
 
@@ -45,24 +45,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/Stage-Seed
 
 脚本会检查模型清单、权重大小和 SHA-256，部署 Qt 平台插件、GDAL/PROJ 数据、Python worker 和私有解释器，并校验 Python 依赖及 EPSG:32647 坐标系。
 
-## 生成 v1.0.0 发布附件
+## 制作本地完整 ZIP
 
-本节供维护者使用。安装已发布的便携版请看[下载安装](../../README.md#下载安装)。
+从已部署并补齐下节所列文档与许可的便携目录制作单个 `RSV-v1.0.1-win-x64-Full.zip`。使用支持 ZIP64 的压缩工具，把完整目录放在压缩包的 `RSV-v1.0.1/` 下。输出放在源目录外，保留 `Start-Seed47.cmd` 与 EXE 的相对位置。整包无需组装脚本，示例数据单独提供。
+
+核对所有文件的相对路径、大小和 SHA-256，检查 ZIP 的 CRC。仅打包便携目录，不包含测试工程、调试文件、内部交接资料、原始需求书、GEE 参考脚本或凭证。完整 ZIP 仅供本地分发，不属于 GitHub 的九个发布附件。
+
+## 生成 v1.0.1 发布附件
+
+本节供维护者复核 GitHub 发布流程。仅制作本地整包时跳过分包步骤。发布前核对 `Make-Release.py` 中的 `VERSION`、Windows 资源版本、文档、手册和示例，禁止覆盖已发布的标签或附件。
 
 1. 在新的输出目录完成上述部署。脚本只从模型清单选取推理代码、依赖说明和模型文件，并逐项校验原始哈希。不要将原始交接目录、凭证、开发日志或测试程序直接打包。
-2. 在部署目录根部放置中文快速入门 `README-zh-CN.txt` 和仓库中的 `CHANGELOG.md`。将两份桌面指南和 `User-Manual-zh-CN.pdf` 放入 `docs`，把指向包外文件的相对链接换成对应版本的仓库链接。将本目录的 `THIRD-PARTY-NOTICES.txt` 和对应版本的 Qt 许可文本（`Qt-LICENSE`、`Qt-LGPLv3.txt`、`Qt-COPYING.GPLv3`）放入部署目录的 `licenses`，保留已有的依赖版权文件。
-3. 在部署目录外新建附件目录。放入同一份 PDF 和单独的 `Example-Data.zip`。样例 ZIP 内的 `Example-Data` 目录包含 `47RPQ_05-demo.tif`、`sample-gee-24.tif`、`legend.txt` 和复现说明 `README-zh-CN.txt`，具体参数见[演示指南](../../src/docs/seed47_desktop_guide.md#5-复现-800-点演示)。
+2. 在部署目录根部放置中文快速入门 `README-zh-CN.txt` 和仓库中的 `CHANGELOG.md`。将 `src/docs/seed47_desktop_guide.md` 和 `User-Manual-zh-CN.pdf` 放入 `docs`，把指向包外文件的相对链接换成对应版本的仓库链接。将本目录的 `THIRD-PARTY-NOTICES.txt` 和对应版本的 Qt 许可文本（`Qt-LICENSE`、`Qt-LGPLv3.txt`、`Qt-COPYING.GPLv3`）放入部署目录的 `licenses`，保留已有的依赖版权文件。
+3. 在部署目录外新建附件目录。放入同一份 PDF 和单独的 `Example-Data.zip`。示例 ZIP 应提供 2018 年示例分类图、配色和图例，确认 `palette.json` 可导入。操作见[演示数据检查](../../src/docs/seed47_desktop_guide.md#7-演示数据检查)。
 4. 从仓库根目录使用 Python 3.10 或更高版本执行以下命令。脚本仅使用标准库，拒绝覆盖已存在的同名输出。五份 ZIP 按文件拆分，单个 ZIP 必须小于 2 GiB。
 
 ```powershell
 python -B packaging/windows/Make-Release.py '<部署目录>' '<附件目录>'
 ```
 
-5. 将九个附件复制到独立的验收目录。双击 `Assemble-v1.0.0.cmd`，确认校验和解压成功，再按下节验收。自动化时可传入 `/quiet` 取消退出前的按键等待，退出码为 0 表示成功。另测文件损坏和安装目录已存在时拒绝组装。
-6. 仅向有分发授权的私有仓库发布。用 `SHA256SUMS.txt` 核对五份程序与运行环境 ZIP、组装脚本、PDF 和样例 ZIP，另行比对校验清单本身的 SHA-256。任何一份安装 ZIP 变化后都要重新生成组装脚本和校验清单，再复核草稿内的九份正式附件。
+5. 将九个附件复制到独立的验收目录。双击 `Assemble-v1.0.1.cmd`，确认校验和解压成功，再按下节验收。自动化时可传入 `/quiet` 取消退出前的按键等待，退出码为 0 表示成功。另测文件损坏和安装目录已存在时拒绝组装。
+6. 发布前复核公开分发范围，排除内部材料和凭证。用 `SHA256SUMS.txt` 核对五份程序与运行环境 ZIP、组装脚本、PDF 和样例 ZIP，另行比对校验清单本身的 SHA-256。任何一份安装 ZIP 变化后都要重新生成组装脚本和校验清单，再复核草稿内的九份正式附件。
 
 ## 部署和验收
 
+- 检查本地新构建的 EXE 属性，产品版本为 `1.0.1`，文件版本为 `1.0.1.0`。本地重新构建的文件请单独校验。GitHub 发布页校验清单只适用于原始发布附件。
+- 运行 [Python 单测](../../tests/fixtures/seed47/README.md) 和上文的 C++ 回归。固定本地光谱回归走 worker 的 `sample_local`，使用独立输出目录。示例的 800 点中有 789 点必填。合成回填后的 100% OA 只用于验证软件流程。
 - 复制整个发布目录到目标 Windows x64 机器，用 `Start-Seed47.cmd` 启动。它会定位包内的 `runtime/python`、`python/seed47` 和 `models/Seed47_Model_Handoff`。
-- 启动后直接进入 **土地覆盖精度评估**：选择分类图，补全自动生成的图例名称并检查配色，填写年份和 GEE 项目 ID，点击 **生成评估样点** 验证自动取数、抽样和自动打包。随后验证 **打开解译包**、**导入解译结果…**、**生成精度报告…**，再保存并重开工程。需要复现演示样例时，按桌面指南里的参数和预期结果核对。
+- 启动后直接进入 **土地覆盖精度评估**：真实在线验收会消耗 GEE 项目配额，请先确认授权。选择分类图，补全自动生成的图例名称并检查配色，填写年份和 GEE 项目 ID，点击 **生成评估样点** 验证自动取数、抽样和自动打包。随后验证 **打开解译包**、**导入解译结果…**、**生成精度报告…**，再保存并重开工程。需要复现演示样例时，按桌面指南设置参数，区分在线实测结果和固定光谱的回归基准。
 - 工程、样点解译包和报告可以保存到单独的工作目录。模型权重按授权范围分发，验收数据及 GEE 凭证由使用者在本地保管。

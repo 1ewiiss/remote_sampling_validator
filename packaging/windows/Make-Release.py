@@ -1,11 +1,11 @@
-"""Build the v1.0.0 Windows archives and offline, hash-checking assembler."""
+"""Build the v1.0.1 Windows archives and offline, hash-checking assembler."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-VERSION = "v1.0.0"
+VERSION = "v1.0.1"
 PREFIX = f"RSV-{VERSION}-win-x64-"
 GROUPS = ("App", "Models", "Runtime-1", "Runtime-2", "Runtime-3")
 # Split this pinned PyTorch runtime on DLL boundaries, not into raw archive volumes.

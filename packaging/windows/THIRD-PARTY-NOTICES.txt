@@ -1,4 +1,4 @@
-Remote Sampling Validator v1.0.0 - Windows x64
+Remote Sampling Validator v1.0.1 - Windows x64
 Qt 5.15.2 runtime components and plugins are dynamically loaded.
 Copyright The Qt Company Ltd. and other Qt contributors. See Qt-LICENSE,
 Qt-LGPLv3.txt and Qt-COPYING.GPLv3. Corresponding upstream source archives
@@ -14,6 +14,5 @@ for individual distributions' licenses and notices, including PyTorch.
 The frozen runtime versions are listed in python/seed47/requirements-lock.txt.
 Microsoft Visual C++ runtime components remain subject to Microsoft's terms.
 
-This private distribution includes inference models and separately packaged sample data for
-authorized repository users. It does not grant a separate redistribution
+This distribution includes inference models and separately packaged sample data. It does not grant a separate redistribution
 license for those materials. Third-party components retain their own terms.
